@@ -1,4 +1,4 @@
-"""Escribe las notas de una Release de native_ssh a partir de los estados del humo (humo/*.json).
+"""Escribe las notas de una Release de native_ssh a partir de los estados del humo (humo/*.json) y del CHANGELOG.
 
 Uso: python3 empaquetado/notas-release.py --version X.Y.Z --humo DIR --repo DUEÑO/REPO > notas.md
 """
@@ -6,8 +6,21 @@ import argparse
 import glob
 import json
 import os
+import re
 
 ORDEN = {"normal": 0, "v3": 1, "v4": 2}
+CHANGELOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "CHANGELOG.md")
+
+
+def al_actualizar(version):
+    """El título y los puntos del apartado «Al actualizar…» de esa versión del CHANGELOG, o None si no lo tiene."""
+    with open(CHANGELOG, encoding="utf-8") as f:
+        texto = f.read()
+    seccion = re.search(rf"^## \[{re.escape(version)}\].*?(?=^## |\Z)", texto, re.M | re.S)
+    if seccion is None:
+        raise SystemExit(f"el CHANGELOG no tiene la versión {version}")
+    apartado = re.search(r"^### (Al actualizar[^\n]*)\n.*?(^- .*?)(?=^### |\Z)", seccion[0], re.M | re.S)
+    return None if apartado is None else (apartado[1], apartado[2].strip())
 
 
 def main():
@@ -26,10 +39,26 @@ def main():
     estados.sort(key=lambda e: (e["sistema"], ORDEN.get(e["variante"], 9)))
     if not estados:
         raise SystemExit("no hay estados de humo")
+    apartado = al_actualizar(a.version)
 
     v = a.version
     print(f"native_ssh {v}: servidor MCP para trabajar en servidores Linux por SSH (Native AOT, un único binario).")
     print()
+    cambios = f"https://github.com/{a.repo}/blob/v{v}/CHANGELOG.md"
+    print(f"Todos los cambios, y los [fallos conocidos]({cambios}#fallos-conocidos) con su rodeo, en el [CHANGELOG]({cambios}).")
+    print()
+    print(f"In English: [README](https://github.com/{a.repo}/blob/v{v}/README_EN.md) and "
+          f"[changelog](https://github.com/{a.repo}/blob/v{v}/CHANGELOG_EN.md), with what can stop working when upgrading and the known issues. "
+          f"How to verify the download, also on Windows, is in the [README](https://github.com/{a.repo}/blob/v{v}/README_EN.md#downloads). "
+          "The notes below are in Spanish.")
+    print()
+    if apartado is not None:
+        print(f"## {apartado[0]}")
+        print()
+        print("Lo principal que puede dejar de funcionar o cambiar de sentido:")
+        print()
+        print(apartado[1])
+        print()
     print("## Paquetes")
     print()
     print("| Sistema | Normal (x86-64 base) | x86-64-v3 | x86-64-v4 |")
@@ -39,7 +68,7 @@ def main():
     print()
     print("Ante la duda, el normal. Un `-v3` o `-v4` en una CPU sin sus instrucciones no arranca y dice "
           "«The required instruction sets are not supported by the current CPU.». Cada paquete lleva el binario, la skill "
-          "`skill-native-ssh/`, un README con la instalación y el registro en el cliente MCP, `LICENSE` y "
+          "`skill-native-ssh/`, un README (en español y en inglés) con la instalación y el registro en el cliente MCP, `LICENSE` y "
           "`THIRD-PARTY-NOTICES.md`. No hay paquete de macOS.")
     print()
     print("## Humo de esta Release")
@@ -68,6 +97,34 @@ def main():
     print("sha256sum -c SHA256SUMS --ignore-missing")
     print(f"gh attestation verify native_ssh-{v}-linux-x64.tar.gz --repo {a.repo}")
     print("```")
+    print()
+    print("En Windows el hash se mira con otra orden, y `gh` pide haber iniciado sesión: ver «Verificar la descarga» en el "
+          f"[README](https://github.com/{a.repo}/blob/v{v}/README.md#descargas).")
+    if os.path.exists(os.path.join(os.path.dirname(CHANGELOG), "allowed_signers")):
+        print()
+        print("`SHA256SUMS.sig`, que el autor sube después de publicar, es su firma de `SHA256SUMS`; el README dice cómo comprobarla.")
+    print()
+    print("## Compilación reproducible")
+    print()
+    print("**Linux: sí.** Los binarios de Linux se compilan con `ContinuousIntegrationBuild` (rutas del código fuente "
+          "normalizadas) en un contenedor Debian 12 fijado por digest, con el SDK fijado por sha512 y los paquetes de NuGet "
+          "fijados por `packages.lock.json`: recompilados desde esta etiqueta salen idénticos byte a byte, sea cual sea la "
+          "carpeta donde se compilen. `empaquetado/reproducir-linux.sh` lo hace con podman o docker y compara cada binario "
+          "con el del paquete:")
+    print()
+    print("```bash")
+    print(f"git clone --recurse-submodules --branch v{v} https://github.com/{a.repo}.git native_ssh-{v}")
+    print(f"cd native_ssh-{v}")
+    print(f"bash empaquetado/reproducir-linux.sh ../native_ssh-{v}-linux-x64.tar.gz")
+    print("```")
+    print()
+    print("El clon tiene que venir de GitHub (la URL del submódulo entra en el binario por SourceLink). Los paquetes de "
+          "Debian se instalan con `apt-get update`, como en el workflow: si Debian 12 publica otra versión de clang, "
+          "binutils o libc6-dev después de esta Release, el binario puede cambiar; el registro del trabajo «Linux x64» "
+          "dice las versiones usadas.")
+    print()
+    print("**Windows: no comprobado.** Los binarios de Windows se compilan con la misma configuración en `windows-latest`, "
+          "pero no se ha comprobado que una recompilación salga idéntica.")
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@ using System.Diagnostics;
 using System.Linq;
 using FluentAssertions;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Ssh;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
 
 namespace NativeSsh.Test.Ssh
 {
@@ -28,13 +29,7 @@ namespace NativeSsh.Test.Ssh
             // Arrange
             string configuracion = Path.Combine(_directorio, "config");
             File.WriteAllText(configuracion, "Host web\n  HostName 127.0.0.1\n  User deploy\n  Port 2222\n");
-            ResolutorConfiguracionSsh resolutor = new(new OpcionesNativeSsh
-            {
-                UsuarioPorDefecto = Environment.UserName,
-                ConfiguracionSsh = configuracion,
-                BinarioSsh = "ssh",
-                TimeoutConfiguracionSsh = TimeSpan.FromSeconds(5)
-            }, new LoggerDe<ResolutorConfiguracionSsh>(_log));
+            ResolutorConfiguracionSsh resolutor = Resolutor(configuracion);
             _ = DestinoSsh.TryParse("web", Environment.UserName, out DestinoSsh destino, out bool isUsuario, out bool isPuerto).Should().BeTrue();
             Stopwatch reloj = Stopwatch.StartNew();
 
@@ -53,13 +48,7 @@ namespace NativeSsh.Test.Ssh
             // Arrange
             string configuracion = Path.Combine(_directorio, "config");
             File.WriteAllText(configuracion, "Host web\n  NoExisteEstaOpcion si\n");
-            ResolutorConfiguracionSsh resolutor = new(new OpcionesNativeSsh
-            {
-                UsuarioPorDefecto = Environment.UserName,
-                ConfiguracionSsh = configuracion,
-                BinarioSsh = "ssh",
-                TimeoutConfiguracionSsh = TimeSpan.FromSeconds(5)
-            }, new LoggerDe<ResolutorConfiguracionSsh>(_log));
+            ResolutorConfiguracionSsh resolutor = Resolutor(configuracion);
             _ = DestinoSsh.TryParse("web", Environment.UserName, out DestinoSsh destino, out bool isUsuario, out bool isPuerto).Should().BeTrue();
             Stopwatch reloj = Stopwatch.StartNew();
 
@@ -71,14 +60,68 @@ namespace NativeSsh.Test.Ssh
             _ = reloj.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
         }
 
-        private ResolutorConfiguracionSsh Resolutor(string configuracion) =>
-            new(new OpcionesNativeSsh
+        // ssh se salta sin avisar un archivo de su configuración que no puede abrir: aquí, porque otro programa lo tiene sin compartir.
+        [Fact]
+        public void MotivoIlegible_SoloSiEstaYNoSePuedeAbrir()
+        {
+            // Arrange
+            string configuracion = Path.Combine(_directorio, "config");
+            File.WriteAllText(configuracion, "");
+
+            // Act
+            string? legible = ResolutorConfiguracionSsh.MotivoIlegible(configuracion);
+            string? abiertoPorOtro;
+            using (new FileStream(configuracion, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                abiertoPorOtro = ResolutorConfiguracionSsh.MotivoIlegible(configuracion);
+            string? directorio = ResolutorConfiguracionSsh.MotivoIlegible(_directorio);
+            string? sinArchivo = ResolutorConfiguracionSsh.MotivoIlegible(Path.Combine(_directorio, "no-esta"));
+            string? sinCarpeta = ResolutorConfiguracionSsh.MotivoIlegible(Path.Combine(_directorio, "no-esta", "config"));
+
+            // Assert
+            _ = legible.Should().BeNull();
+            _ = abiertoPorOtro.Should().StartWith("no se puede leer (");
+            _ = directorio.Should().Be("es un directorio");
+            _ = (sinArchivo, sinCarpeta).Should().Be((null, null));
+        }
+
+        // La versión de un archivo cambia si aparece, si se escribe o si deja de poderse abrir, y si no, es la misma.
+        [Fact]
+        public void VersionDe_CambiaConElArchivo()
+        {
+            // Arrange
+            string configuracion = Path.Combine(_directorio, "config");
+
+            // Act
+            string sinArchivo = ResolutorConfiguracionSsh.VersionDe(configuracion);
+            File.WriteAllText(configuracion, "Host a\n");
+            string escrito = ResolutorConfiguracionSsh.VersionDe(configuracion);
+            string otraVez = ResolutorConfiguracionSsh.VersionDe(configuracion);
+            string abiertoPorOtro;
+            using (new FileStream(configuracion, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                abiertoPorOtro = ResolutorConfiguracionSsh.VersionDe(configuracion);
+            File.WriteAllText(configuracion, "");
+            string vacio = ResolutorConfiguracionSsh.VersionDe(configuracion);
+
+            // Assert
+            _ = otraVez.Should().Be(escrito);
+            _ = new[] { sinArchivo, escrito, abiertoPorOtro, vacio }.Should().OnlyHaveUniqueItems();
+        }
+
+        [Fact]
+        public void ArchivosPorDefecto_ElDelPerfilYElDeProgramData() =>
+            ResolutorConfiguracionSsh.ArchivosPorDefecto().Should().Equal(Environment.ExpandEnvironmentVariables(@"%USERPROFILE%\.ssh\config"), Environment.ExpandEnvironmentVariables(@"%ProgramData%\ssh\ssh_config"));
+
+        private ResolutorConfiguracionSsh Resolutor(string configuracion)
+        {
+            PrimerArranqueSsh.Asegurar();
+            return new(new OpcionesNativeSsh
             {
                 UsuarioPorDefecto = Environment.UserName,
                 ConfiguracionSsh = configuracion,
                 BinarioSsh = "ssh",
                 TimeoutConfiguracionSsh = TimeSpan.FromSeconds(5)
             }, new LoggerDe<ResolutorConfiguracionSsh>(_log));
+        }
 
         // Muchos mensajes de ssh (500 opciones que no existen: cada una, una línea en el fichero de -E) tampoco lo cuelgan.
         [Fact]
@@ -191,14 +234,17 @@ namespace NativeSsh.Test.Ssh
             Directory.Delete(_directorio, recursive: true);
         }
 
-        private ResolutorConfiguracionSsh Resolutor(string configuracion, TimeSpan plazo) =>
-            new(new OpcionesNativeSsh
+        private ResolutorConfiguracionSsh Resolutor(string configuracion, TimeSpan plazo)
+        {
+            PrimerArranqueSsh.Asegurar();
+            return new(new OpcionesNativeSsh
             {
                 UsuarioPorDefecto = Environment.UserName,
                 ConfiguracionSsh = configuracion,
                 BinarioSsh = "ssh",
                 TimeoutConfiguracionSsh = plazo
             }, new LoggerDe<ResolutorConfiguracionSsh>(_log));
+        }
 
         // Lo de MatchExec_NoVeLosSecretosDeNativeSsh (Linux, con env) con cmd: lo que lanza un Match exec no ve los secretos
         // de native_ssh en su entorno.
@@ -321,13 +367,7 @@ namespace NativeSsh.Test.Ssh
             string configuracion = Path.Combine(_directorio, "config");
             File.WriteAllText(configuracion, $"Match exec \"{lanzar.Replace('\\', '/')}\"\n  Port 9\nHost web\n  HostName 127.0.0.1\n");
             _ = DestinoSsh.TryParse("web", Environment.UserName, out DestinoSsh destino, out bool isUsuario, out bool isPuerto).Should().BeTrue();
-            ResolutorConfiguracionSsh resolutor = new(new OpcionesNativeSsh
-            {
-                UsuarioPorDefecto = Environment.UserName,
-                ConfiguracionSsh = configuracion,
-                BinarioSsh = "ssh",
-                TimeoutConfiguracionSsh = TimeSpan.FromSeconds(3)
-            }, new LoggerDe<ResolutorConfiguracionSsh>(_log));
+            ResolutorConfiguracionSsh resolutor = Resolutor(configuracion, TimeSpan.FromSeconds(3));
 
             // Act
             Action resolver = () => resolutor.Resolver(destino, isUsuario, isPuerto);
@@ -370,6 +410,21 @@ namespace NativeSsh.Test.Ssh
 
         // 'C:\a\b' como la escribe MSYS: '/c/a/b'.
         private static string RutaMsys(string ruta) => "/" + char.ToLowerInvariant(ruta[0]) + ruta[2..].Replace('\\', '/');
+    }
+
+    // El primer arranque de ssh.exe con la máquina recién encendida tarda lo que tarde Windows en cargarlo (medido, 7 s; los
+    // siguientes, de 107 a 245 ms) y contaba en el reloj o en el plazo de la prueba a la que le tocara ser la primera. Estas
+    // pruebas miden que ssh no se cuelgue, no eso: arranca una vez por proceso antes que ellas, sin reloj.
+    internal static class PrimerArranqueSsh
+    {
+        private static readonly Lazy<bool> IsTerminado = new(() =>
+        {
+            using Process ssh = Process.Start(new ProcessStartInfo("ssh", ["-V"]) { RedirectStandardError = true })!;
+            ssh.BeginErrorReadLine();
+            return ssh.WaitForExit(TimeSpan.FromSeconds(60));
+        });
+
+        internal static void Asegurar() => _ = IsTerminado.Value.Should().BeTrue("ssh -V escribe su versión y termina");
     }
 
     // Solo si el ssh que se resuelve (el primero de PATH) es de MSYS, como el de Git for Windows.

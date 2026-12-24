@@ -1,7 +1,8 @@
 using FluentAssertions;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Sesion;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
 
 namespace NativeSsh.Test.Sesion
 {
@@ -113,6 +114,23 @@ namespace NativeSsh.Test.Sesion
                 _ = _limitador.TryReservar(d1.ClaveServidor, out _).Should().BeTrue();
 
             _ = _limitador.TryReservar(d2.ClaveServidor, out _).Should().BeFalse();
+        }
+
+        [Fact]
+        public void DeshacerReserva_DevuelveElIntentoSinTocarLaEspera()
+        {
+            // Arrange
+            for (int i = 0; i < 4; i++)
+                _ = _limitador.TryReservar("a", out _).Should().BeTrue();
+
+            // Act
+            _limitador.DeshacerReserva("a");
+            bool isQuinto = _limitador.TryReservar("a", out _);
+            bool isSexto = _limitador.TryReservar("a", out _);
+
+            // Assert
+            _ = isQuinto.Should().BeTrue("el intento devuelto deja sitio en la ventana");
+            _ = isSexto.Should().BeFalse();
         }
     }
 }

@@ -1,11 +1,15 @@
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.Versioning;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Ssh;
+using NativeSsh.Test.Utilidades.Falsos;
+using NativeSsh.Test.Utilidades.Procesos;
 using NativeSsh.Test.Utilidades;
 
 namespace NativeSsh.Test.Ssh
@@ -22,6 +26,17 @@ namespace NativeSsh.Test.Ssh
         {
             _log.Dispose();
             Directory.Delete(_directorio, recursive: true);
+        }
+
+        // El Match exec de un proceso en segundo plano que escribe 'linea' en la salida de ssh en cuanto ssh termina. El orden
+        // lo fijan los procesos, no un sleep: el Match exec no vuelve hasta que el proceso tiene abierta la salida de ssh (su
+        // marca), y el proceso escribe en cuanto ssh ya no está (o es un zombi). Con 'sleep 0.2' tras abrirla, bajo carga el
+        // proceso podía no abrir /proc/$PPID/fd/1 antes de que ssh saliera (no escribía nada) o escribir después de los 500 ms
+        // que el resolutor espera la salida tras ssh (lo mataba antes), y ssh -G daba un destino bueno.
+        private string EscritorTrasSsh(string linea)
+        {
+            string marca = Path.Combine(_directorio, $"abierta_{Guid.NewGuid():N}");
+            return $"(exec 3>/proc/$PPID/fd/1; : > {marca}; while [ -e /proc/$PPID ] && ! grep -q '^[0-9]* ([^)]*) Z' /proc/$PPID/stat 2>/dev/null; do sleep 0.01; done; echo {linea} >&3) & n=0; until [ -e {marca} ] || [ $n -gt 1000 ]; do n=$((n+1)); sleep 0.01; done; true";
         }
 
         private string Configuracion(string contenido)
@@ -287,7 +302,85 @@ namespace NativeSsh.Test.Ssh
             _ = resolver.Should().Throw<NativeSshException>().Which.Message.Should().Contain("no válido para leerlo con la configuración de ssh");
         }
 
-        // Plazo: un Match exec que se cuelga no bloquea la llamada, y ssh y lo que lanzó mueren.
+        // Un usuario o un servidor con otras letras (ñ, acentos) no va a la orden de ssh: el error dice que solo admite las de la a a
+        // la z y cómo entrar con ese usuario, y así se entra.
+        [Theory]
+        [InlineData("ñandu@web")]
+        [InlineData("ana@peña")]
+        public void DestinoConUnaLetraQueNoEsAscii_DiceQueLetrasAdmiteYComoUsarEseUsuario(string texto)
+        {
+            // Arrange
+            ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion("Host web\n  HostName 127.0.0.1\n  User ñandu\n"));
+
+            // Act
+            Action resolver = () => Resolver(resolutor, texto);
+            DestinoSsh porElAlias = Resolver(resolutor, "web");
+
+            // Assert
+            _ = resolver.Should().Throw<NativeSshException>().Which.Message.Should().Be($"Destino '{texto}' no válido para leerlo con la configuración de ssh: el servidor solo admite letras de la a a la z (mayúsculas o minúsculas), números, '.', '_', '-' y ':' (sin empezar por '-'), y el usuario lo mismo con '@' en lugar de ':'. Para un usuario con otros caracteres, ponlo en el User de un alias de la configuración de ssh y usa el alias como destino.");
+            _ = porElAlias.Clave.Should().Be("ñandu@127.0.0.1:22");
+        }
+
+        // Los caracteres que admite un destino que se lee con la configuración de ssh, uno a uno: los que dice el error con que se
+        // rechaza otro (sus letras y sus números, y los que nombra entre comillas), ni uno menos ni uno más, en el servidor y en el
+        // usuario, y el '-' en cualquier sitio menos el primero. Sin programa ssh, uno admitido deja el destino tal cual. Los de otros
+        // alfabetos, con la función que los mira: por el resolutor, cada uno lanzaría un error y dejaría su línea en la traza.
+        [Fact]
+        public void Destino_CaracterACaracter_LosQueDiceSuError()
+        {
+            // Arrange
+            string configuracion = Configuracion("");
+            string error = Rechazo("a/b", "ana")!;
+            _ = error.Should().MatchRegex(@"números, ('.', )*'.' y '.' \(sin empezar por '-'\), y el usuario lo mismo con '.' en lugar de '.'\.", "de esa frase salen los signos");
+            char[] delServidor = [.. error.Split("números, ")[1].Split(" (sin")[0].Split('\'').Where(static (_, i) => i % 2 == 1).Select(static x => x[0])];
+            string[] cambio = error.Split("lo mismo con ")[1].Split('\'');
+            char[] delUsuario = [.. delServidor.Select(c => c == cambio[3][0] ? cambio[1][0] : c)];
+            Func<string, bool, bool> isTextoValido = typeof(ResolutorConfiguracionSsh).GetMethod("IsTextoValido", BindingFlags.NonPublic | BindingFlags.Static)!.CreateDelegate<Func<string, bool, bool>>();
+            List<string> distintos = [];
+
+            // Act
+            for (char c = '\u0001'; c <= '\u017f'; c++)
+            {
+                Mirar(c, "el servidor", delServidor, texto => Rechazo(texto, "ana"));
+                Mirar(c, "el usuario", delUsuario, texto => Rechazo("web", texto));
+            }
+
+            string[] deOtrosAlfabetos = [.. Enumerable.Range('\u0180', char.MaxValue + 1 - '\u0180')
+                .Where(codigo => isTextoValido($"a{(char)codigo}b", true) || isTextoValido($"a{(char)codigo}b", false)).Select(static codigo => $"U+{codigo:X4}")];
+
+            // Assert
+            _ = delServidor.Should().HaveCount(4, error);
+            _ = distintos.Should().BeEmpty(error);
+            _ = deOtrosAlfabetos.Should().BeEmpty(error);
+
+            void Mirar(char c, string sitio, char[] signos, Func<string, string?> rechazo)
+            {
+                bool isDicho = char.IsAsciiLetterOrDigit(c) || signos.Contains(c);
+                bool isAdmitido = rechazo($"a{c}b") is null;
+                bool isAdmitidoElPrimero = rechazo($"{c}b") is null;
+                if (isAdmitido != isDicho || isAdmitidoElPrimero != (isDicho && c != '-'))
+                    distintos.Add($"U+{(int)c:X4} en {sitio}: dicho={isDicho}, admitido={isAdmitido}, el primero={isAdmitidoElPrimero}");
+            }
+
+            // El error con que se rechaza el destino, o null si se admite. Un resolutor nuevo cada vez: el que no encuentra ssh ya no
+            // mira nada.
+            string? Rechazo(string servidor, string usuario)
+            {
+                DestinoSsh destino = DestinoSsh.Resuelto(usuario, servidor, DestinoSsh.PuertoPorDefecto, null, null);
+                try
+                {
+                    _ = Resolutor(configuracion, binario: Path.Combine(_directorio, "no-existe")).Resolver(destino, isUsuarioExplicito: true, isPuertoExplicito: false).Should().Be(destino);
+                    return null;
+                }
+                catch (NativeSshException ex)
+                {
+                    return ex.Message;
+                }
+            }
+        }
+
+        // Plazo: un Match exec que se cuelga no bloquea la llamada, y ssh y lo que lanzó mueren. Cuánto tarda lo fija su gemelo
+        // de la categoría Tiempos.
         [Fact]
         [Trait("Categoria", "SoloLinux")]
         public async Task SshQueNoTermina_ErrorTrasElPlazoYSinProcesosColgados()
@@ -296,14 +389,35 @@ namespace NativeSsh.Test.Ssh
             string marca = $"37.{Random.Shared.Next(100000, 999999)}";
             using ProcesosAnotados anotados = new();
             ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion($"Match exec \"sh -c '{anotados.ScriptSh($"sleep {marca}")}'\"\n  Port 9\n"), plazo: TimeSpan.FromSeconds(1));
-            Stopwatch reloj = Stopwatch.StartNew();
 
             // Act
             Action resolver = () => Resolver(resolutor, "web");
 
             // Assert
             _ = resolver.Should().Throw<NativeSshException>().Which.Message.Should().Contain("no terminó en 1 s");
-            _ = reloj.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
+            await EsperasPruebaSinProceso(anotados, $"sleep {marca}");
+        }
+
+        // El mismo caso con el reloj como oráculo: la llamada vuelve poco después del plazo de 1 s. El límite de 4 s es de reloj
+        // y la carga del arranque de la suite lo movía (4,56 s): va con las de tiempos medidos.
+        [Trait("Categoria", "Tiempos")]
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public async Task SshQueNoTermina_VuelvePocoDespuesDelPlazo()
+        {
+            // Arrange
+            string marca = $"36.{Random.Shared.Next(100000, 999999)}";
+            using ProcesosAnotados anotados = new();
+            ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion($"Match exec \"sh -c '{anotados.ScriptSh($"sleep {marca}")}'\"\n  Port 9\n"), plazo: TimeSpan.FromSeconds(1));
+            Stopwatch reloj = Stopwatch.StartNew();
+
+            // Act
+            Exception? error = Record.Exception(() => Resolver(resolutor, "web"));
+            TimeSpan tardado = reloj.Elapsed;
+
+            // Assert
+            _ = error.Should().BeOfType<NativeSshException>();
+            _ = tardado.Should().BeLessThan(TimeSpan.FromSeconds(4));
             await EsperasPruebaSinProceso(anotados, $"sleep {marca}");
         }
 
@@ -318,14 +432,35 @@ namespace NativeSsh.Test.Ssh
             string marca = $"39.{Random.Shared.Next(100000, 999999)}";
             using ProcesosAnotados anotados = new();
             ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion($"Match originalhost fondo exec \"(sh -c '{anotados.ScriptSh($"sleep {marca}")}' &) ; true\"\n  Port 9\n"));
-            Stopwatch reloj = Stopwatch.StartNew();
 
             // Act
             DestinoSsh destino = await Task.Run(() => Resolver(resolutor, "fondo")).WaitAsync(TimeSpan.FromSeconds(20));
 
             // Assert
             _ = destino.Puerto.Should().Be(9);
-            _ = reloj.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
+            await EsperasPruebaSinProceso(anotados, $"sleep {marca}");
+        }
+
+        // El mismo caso con el reloj como oráculo: la llamada no espera a lo que quedó en segundo plano. El límite de 4 s es de
+        // reloj y la carga del arranque de la suite lo movía (4,019 s): va con las de tiempos medidos.
+        [Trait("Categoria", "Tiempos")]
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public async Task MatchExecQueDejaUnProcesoEnSegundoPlano_VuelveSinEsperarlo()
+        {
+            // Arrange
+            string marca = $"41.{Random.Shared.Next(100000, 999999)}";
+            using ProcesosAnotados anotados = new();
+            ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion($"Match originalhost fondo exec \"(sh -c '{anotados.ScriptSh($"sleep {marca}")}' &) ; true\"\n  Port 9\n"));
+            Stopwatch reloj = Stopwatch.StartNew();
+
+            // Act
+            DestinoSsh destino = await Task.Run(() => Resolver(resolutor, "fondo")).WaitAsync(TimeSpan.FromSeconds(20));
+            TimeSpan tardado = reloj.Elapsed;
+
+            // Assert
+            _ = destino.Puerto.Should().Be(9);
+            _ = tardado.Should().BeLessThan(TimeSpan.FromSeconds(4));
             await EsperasPruebaSinProceso(anotados, $"sleep {marca}");
         }
 
@@ -342,13 +477,31 @@ namespace NativeSsh.Test.Ssh
             // Arrange
             ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion(
                 "Host tarde\n  HostName 127.0.0.1\n  User deploy\n  Port 2222\n" +
-                $"Match originalhost tarde exec \"(exec 3>/proc/$PPID/fd/1; sleep 0.2; echo {linea} >&3) & true\"\n  IdentityFile /nada\n"));
+                $"Match originalhost tarde exec \"{EscritorTrasSsh(linea)}\"\n  IdentityFile /nada\n"));
 
             // Act
             Action resolver = () => Resolver(resolutor, "tarde");
 
             // Assert
             _ = resolver.Should().Throw<NativeSshException>().Which.Message.Should().Contain($"'{opcion}' más de una vez").And.Contain("no se ha conectado");
+        }
+
+        // El mismo caso al resolver el HostName de una entrada de solo lectura (NATIVE_SSH_SOLO_LECTURA o ssh_set_readonly):
+        // el error nombra la entrada sin atribuirlo a la variable.
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public void HostNameDeEntrada_ConHostNameRepetido_ErrorDelModoSoloLectura()
+        {
+            // Arrange
+            ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion(
+                "Host tarde\n  HostName 127.0.0.1\n" +
+                $"Match originalhost tarde exec \"{EscritorTrasSsh("hostname 10.99.99.98")}\"\n  IdentityFile /nada\n"));
+
+            // Act
+            Func<string?> resolver = () => resolutor.HostNameDeEntrada(null, "tarde", null);
+
+            // Assert
+            _ = resolver.Should().Throw<NativeSshException>().Which.Message.Should().Be("'ssh -G' no devolvió un único HostName de 'tarde' (para el modo solo lectura).");
         }
 
         // Si lo que dejó en segundo plano salió del grupo (su propio setsid) y retiene la salida, el error dice que ssh sí
@@ -376,7 +529,43 @@ namespace NativeSsh.Test.Ssh
             }
         }
 
+        // Las lecturas de la salida y de los errores de 'ssh -G' que se dejan sin terminar (lo que lanzó un Match exec retiene
+        // la salida más allá de la espera) quedan observadas (TareasAbandonadas): si fallan después, su fallo va al log por tipo
+        // (EventId 17) y no queda como una excepción de tarea sin observar. Antes se dejaban sin más.
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public async Task MatchExecQueRetieneLaSalida_LasLecturasAbandonadasQuedanObservadas()
+        {
+            // Arrange
+            string marca = $"40.{Random.Shared.Next(100000, 999999)}";
+            using ProcesosAnotados anotados = new();
+            ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion($"Match originalhost fondo exec \"(setsid sh -c '{anotados.ScriptSh($"sleep {marca}")}' &) ; true\"\n  Port 9\n"));
+            System.Collections.Concurrent.ConcurrentBag<string> observadas = [];
+            void AlObservar(string que, Task tarea)
+            {
+                if (que.Contains("ssh -G", StringComparison.Ordinal))
+                    observadas.Add(que);
+            }
+
+            TareasAbandonadas.OnObservadaPruebaEvent += AlObservar;
+            try
+            {
+                // Act
+                Exception? error = await Record.ExceptionAsync(() => Task.Run(() => Resolver(resolutor, "fondo")).WaitAsync(TimeSpan.FromSeconds(20)));
+
+                // Assert
+                _ = error.Should().BeOfType<NativeSshException>().Which.Message.Should().Contain("mantiene abierta su salida");
+                _ = observadas.Should().HaveCount(2, "la lectura de la salida y la de los errores se dejan sin terminar");
+            }
+            finally
+            {
+                TareasAbandonadas.OnObservadaPruebaEvent -= AlObservar;
+                anotados.Matar();
+            }
+        }
+
         // El plazo por defecto es de 5 s: un Match exec colgado no retiene la llamada más que eso.
+        [Trait("Categoria", "Tiempos")]
         [Fact]
         [Trait("Categoria", "SoloLinux")]
         public async Task PlazoPorDefecto_CincoSegundos()
@@ -417,6 +606,26 @@ namespace NativeSsh.Test.Ssh
 
             // Assert
             _ = resolver.Should().Throw<NativeSshException>().Which.Message.Should().Contain("'ssh -G' no pudo leer la configuración de ssh de 'web' (código 255)").And.Contain("Bad configuration option");
+        }
+
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public void ErrorDeSshLargo_ConUnEmojiEnElCorte_NoLoParte()
+        {
+            // Arrange: un 'ssh' que falla con un error de más de 400 caracteres, que se cita hasta el 400 con '…'; el 400 es la
+            // segunda mitad del emoji.
+            string falso = Path.Combine(_directorio, "ssh_falso");
+            File.WriteAllText(falso, "#!/bin/sh\nprintf '%s' '" + new string('a', 399) + "😀zz' >&2\nexit 255\n");
+            ArchivoEjecutable.Reinstalar(falso, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ResolutorConfiguracionSsh resolutor = Resolutor(Configuracion("Host web\n  HostName 127.0.0.1\n"), binario: falso);
+
+            // Act
+            Action resolver = () => Resolver(resolutor, "web");
+
+            // Assert
+            string mensaje = resolver.Should().Throw<NativeSshException>().Which.Message;
+            _ = mensaje.Should().Contain("(código 255)").And.EndWith("…");
+            _ = char.IsHighSurrogate(mensaje[^2]).Should().BeFalse("el corte no deja la primera mitad del emoji delante de '…'");
         }
 
         [Fact]
@@ -475,6 +684,24 @@ namespace NativeSsh.Test.Ssh
         [Fact]
         public void ElegirConfiguracionSsh_DirectorioSinConfig_Ninguna() =>
             OpcionesNativeSsh.ElegirConfiguracionSsh(null, _directorio).Should().BeNull();
+
+        // Un config que está y no se puede leer no es lo mismo que no tener ninguno: con su ruta, lo dice ssh (un enlace roto) o la
+        // comprobación de solo lectura (un directorio, que ssh lee como vacío).
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ElegirConfiguracionSsh_ConfigQueNoSePuedeLeer_SuRuta(bool isEnlaceRoto)
+        {
+            // Arrange
+            string config = Path.Combine(_directorio, "config");
+            _ = isEnlaceRoto ? File.CreateSymbolicLink(config, "no-esta") : Directory.CreateDirectory(config);
+
+            // Act
+            string? elegida = OpcionesNativeSsh.ElegirConfiguracionSsh(null, _directorio);
+
+            // Assert
+            _ = elegida.Should().Be(config);
+        }
     }
 
     // ssh hereda el entorno sin los secretos de native_ssh (un Match exec los vería). Cambia variables del proceso: sin
@@ -574,9 +801,35 @@ namespace NativeSsh.Test.Ssh
         }
 
         [Fact]
+        public void GrupoDeHilosOcupado_LeeLaConfiguracion()
+        {
+            // Act
+            (Exception? error, string? clave, TimeSpan _) = ResolverConElGrupoOcupado();
+
+            // Assert
+            _ = error.Should().BeNull();
+            _ = clave.Should().Be("deploy@127.0.0.1:2222");
+        }
+
+        // El mismo caso con el reloj como oráculo: el límite de 2 s es de reloj y la carga de la suite puede moverlo, así que va
+        // con las de tiempos medidos.
+        [Trait("Categoria", "Tiempos")]
+        [Fact]
         public void GrupoDeHilosOcupado_LeeLaConfiguracionATiempo()
         {
-            // Arrange
+            // Act
+            (Exception? error, string? clave, TimeSpan tardado) = ResolverConElGrupoOcupado();
+
+            // Assert
+            _ = error.Should().BeNull();
+            _ = clave.Should().Be("deploy@127.0.0.1:2222");
+            _ = tardado.Should().BeLessThan(TimeSpan.FromSeconds(2));
+        }
+
+        // Resuelve 'web' con el grupo de hilos ocupado (más trabajos bloqueados que hilos tiene); el error, si lo hubo, para el
+        // Assert (que lo muestra entero), y lo que tardó.
+        private (Exception? Error, string? Clave, TimeSpan Tardado) ResolverConElGrupoOcupado()
+        {
             string configuracion = Path.Combine(_directorio, "config");
             File.WriteAllText(configuracion, "Host web\n  HostName 127.0.0.1\n  User deploy\n  Port 2222\n");
             ResolutorConfiguracionSsh resolutor = new(new OpcionesNativeSsh
@@ -597,14 +850,13 @@ namespace NativeSsh.Test.Ssh
             Stopwatch reloj = Stopwatch.StartNew();
             string? clave = null;
             Exception? error = null;
-
-            // Act
             try
             {
                 clave = resolutor.Resolver(destino, isUsuario, isPuerto).Clave;
             }
             catch (NativeSshException ex)
             {
+                // Se guarda para el Assert (que lo muestra entero si falla), después de soltar los hilos bloqueados.
                 error = ex;
             }
             finally
@@ -612,10 +864,7 @@ namespace NativeSsh.Test.Ssh
                 liberar.Set();
             }
 
-            // Assert
-            _ = error.Should().BeNull();
-            _ = clave.Should().Be("deploy@127.0.0.1:2222");
-            _ = reloj.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
+            return (error, clave, reloj.Elapsed);
         }
     }
 }

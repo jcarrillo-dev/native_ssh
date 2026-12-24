@@ -26,7 +26,7 @@ namespace NativeSsh.Test.Buffers
         {
             BufferSalida buffer = new(capacidad, TimeProvider.System);
             foreach (string secreto in secretos.Length == 0 ? [Secreto] : secretos)
-                buffer.RegistrarSecreto(Utf8(secreto));
+                _ = buffer.RegistrarSecreto(Utf8(secreto));
             return buffer;
         }
 
@@ -108,10 +108,10 @@ namespace NativeSsh.Test.Buffers
         }
 
         // Al cerrar (la petición terminó) lo retenido ya no se completará: se enmascara (lado seguro: si el final de la salida
-        // coincide por casualidad con el principio del secreto, sale con '*'). Lo que se escriba después se enmascara al
-        // momento, también un posible principio del secreto al final, sin retenerlo.
+        // coincide por casualidad con el principio del secreto, sale con '*'). Desde ahí la salida ya no guarda el secreto
+        // (SEC): lo que se escriba después (la cola de un comando interrumpido) se tapa entero, sin retener nada.
         [Fact]
-        public void Cerrar_EnmascaraLaColaRetenidaYLasEscriturasPosterioresNoRetienen()
+        public void Cerrar_EnmascaraLaColaRetenidaYTapaEnteroLoQueLlegaDespues()
         {
             // Arrange
             BufferSalida buffer = ConSecreto();
@@ -124,7 +124,74 @@ namespace NativeSsh.Test.Buffers
 
             // Assert
             _ = trasCerrar.Should().Be("final ******");
-            _ = LeerTodo(buffer).Should().Be("final ******tarde ***");
+            _ = LeerTodo(buffer).Should().Be("final ******" + new string('*', "tarde ".Length + 3));
+        }
+
+        // SEC: al cerrar, las copias de los secretos y la de los bytes tal como llegaron (que puede llevar el eco en claro) se
+        // ponen a cero y se sueltan, sin esperar a liberar la salida (la poda del registro, hasta 30 min después).
+        [Fact]
+        public void Cerrar_BorraLasCopiasDeLosSecretosYLaCola()
+        {
+            // Arrange
+            BufferSalida buffer = ConSecreto();
+            buffer.Escribir(Utf8($"eco {Secreto} y {Secreto[..^2]}"));
+            FieldInfo campoSecretos = typeof(BufferSalida).GetField("_secretos", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            FieldInfo campoCola = typeof(BufferSalida).GetField("_colaOriginal", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            List<byte[]> secretos = [.. (List<byte[]>)campoSecretos.GetValue(buffer)!];
+            byte[] cola = (byte[])campoCola.GetValue(buffer)!;
+            bool isConDatos = secretos.All(s => s.Any(b => b != 0)) && cola.Any(b => b != 0);
+
+            // Act
+            buffer.Cerrar();
+
+            // Assert
+            _ = isConDatos.Should().BeTrue();
+            _ = secretos.Should().OnlyContain(s => s.All(b => b == 0));
+            _ = cola.Should().OnlyContain(b => b == 0);
+            _ = campoSecretos.GetValue(buffer).Should().BeNull();
+            _ = campoCola.GetValue(buffer).Should().BeNull();
+            _ = buffer.HasSecretos.Should().BeTrue("la vista previa de guardarSalida sigue sin mostrarse");
+            _ = LeerTodo(buffer).Should().Be($"eco {new string('*', Secreto.Length)} y {new string('*', Secreto.Length - 2)}");
+        }
+
+        // Un secreto registrado con la salida ya cerrada no se guarda (no hay nada en que buscarlo con seguridad): tapa entero
+        // lo que llegue después.
+        [Fact]
+        public void RegistrarConLaSalidaCerrada_NoGuardaElSecretoYTapaLoQueLlega()
+        {
+            // Arrange
+            BufferSalida buffer = new(1 << 20, TimeProvider.System);
+            buffer.Escribir(Utf8("antes "));
+            buffer.Cerrar();
+
+            // Act
+            _ = buffer.RegistrarSecreto(Utf8(Secreto));
+            buffer.Escribir(Utf8("después"));
+
+            // Assert
+            _ = typeof(BufferSalida).GetField("_secretos", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(buffer).Should().BeNull();
+            _ = buffer.HasSecretos.Should().BeTrue();
+            _ = LeerTodo(buffer).Should().Be("antes " + new string('*', Utf8("después").Length));
+        }
+
+        // Una entrada secreta que no se envió: su copia sale de la lista y queda a cero en el acto; los demás secretos siguen
+        // enmascarándose.
+        [Fact]
+        public void QuitarSecreto_LoPoneACeroYDejaLosDemas()
+        {
+            // Arrange
+            BufferSalida buffer = ConSecreto();
+            RegistroSecreto registro = buffer.RegistrarSecreto(Utf8("QZNOENVIADO"))!;
+            byte[] copia = (byte[])typeof(RegistroSecreto).GetProperty("Copia", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(registro)!;
+
+            // Act
+            buffer.QuitarSecreto(registro);
+            buffer.Escribir(Utf8($"{Secreto} x\n"));
+
+            // Assert
+            _ = buffer.SecretosRegistrados.Should().Be(1);
+            _ = copia.Should().OnlyContain(b => b == 0);
+            _ = LeerTodo(buffer).Should().Be(new string('*', Secreto.Length) + " x\n");
         }
 
         [Fact]
@@ -290,7 +357,7 @@ namespace NativeSsh.Test.Buffers
             long antes = buffer.Longitud;
 
             // Act
-            buffer.RegistrarSecreto(Utf8("abcd"));
+            _ = buffer.RegistrarSecreto(Utf8("abcd"));
             buffer.Escribir(Utf8("c"));
 
             // Assert
@@ -308,7 +375,7 @@ namespace NativeSsh.Test.Buffers
             buffer.Escribir(Utf8("xab"));
 
             // Act
-            buffer.RegistrarSecreto(Utf8("abcd"));
+            _ = buffer.RegistrarSecreto(Utf8("abcd"));
             buffer.Escribir(Utf8("cd."));
             buffer.Cerrar();
 
@@ -327,7 +394,7 @@ namespace NativeSsh.Test.Buffers
             string resto = new('c', BufferSalida.MinBytesColaOriginal + 100);
 
             // Act
-            buffer.RegistrarSecreto(Utf8("ab" + resto));
+            _ = buffer.RegistrarSecreto(Utf8("ab" + resto));
             buffer.Escribir(Utf8(resto + "."));
             buffer.Cerrar();
 
@@ -345,7 +412,7 @@ namespace NativeSsh.Test.Buffers
             buffer.Escribir(Utf8("xxab"));
 
             // Act
-            buffer.RegistrarSecreto(Utf8("ab"));
+            _ = buffer.RegistrarSecreto(Utf8("ab"));
             buffer.Escribir(Utf8("y"));
             buffer.Cerrar();
 
@@ -446,7 +513,7 @@ namespace NativeSsh.Test.Buffers
                 foreach (int trozo in trozos)
                 {
                     if (registrosEn.TryGetValue(posicion, out byte[]? secreto))
-                        buffer.RegistrarSecreto(secreto);
+                        _ = buffer.RegistrarSecreto(secreto);
                     int n = Math.Min(trozo, flujo.Length - posicion);
                     buffer.Escribir(flujo.AsSpan(posicion, n));
                     posicion += n;
@@ -498,11 +565,12 @@ namespace NativeSsh.Test.Buffers
             byte[] primero = ((List<byte[]>)campo.GetValue(buffer)!)[0];
 
             // Act
-            buffer.Escribir(new byte[BufferSalida.TamanoSegmento * 2]);
+            List<(int Longitud, bool IsACero)> devueltos = DevolucionesPoolFijado.Capturar(() => buffer.Escribir(new byte[BufferSalida.TamanoSegmento * 2]));
 
-            // Assert
+            // Assert: el segmento descartado (TamanoSegmento) y la ventana de enmascarado vuelven a cero al pool de arrays fijados.
             _ = ((List<byte[]>)campo.GetValue(buffer)!).Should().NotContain(primero, "el tope lo descartó");
-            _ = primero.Should().OnlyContain(b => b == 0);
+            _ = devueltos.Should().Contain(d => d.Longitud == BufferSalida.TamanoSegmento && d.IsACero, "el segmento descartado vuelve a cero al pool");
+            _ = devueltos.Should().OnlyContain(d => d.IsACero);
         }
 
         // Con un secreto más largo que el tope, lo retenido por si es su principio puede empezar antes de lo que conserva el
@@ -513,7 +581,7 @@ namespace NativeSsh.Test.Buffers
             // Arrange
             BufferSalida buffer = new(64, TimeProvider.System);
             byte[] secreto = Utf8(new string('s', 100) + "fin");
-            buffer.RegistrarSecreto(secreto);
+            _ = buffer.RegistrarSecreto(secreto);
             buffer.Escribir(Utf8(new string('x', (BufferSalida.TamanoSegmento * 2) - 10)));
             buffer.Escribir(secreto.AsSpan(0, 90));
             byte[] destino = new byte[1 << 16];

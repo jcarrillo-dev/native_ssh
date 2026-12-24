@@ -6,6 +6,8 @@
     <Optimize>true</Optimize>
     <TieredCompilation>false</TieredCompilation>
     <OptimizationPreference>Speed</OptimizationPreference>
+    <!-- Versión exacta y hash de cada paquete en packages.lock.json (ver docs/compilacion.md, «Compilar y publicar») -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- NETSDK1151: el job NativeAOT es autocontenido y referencia el ejecutable native_ssh, que se usa como librería -->
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>

@@ -20,6 +20,25 @@
     <WarningsAsErrors>$(WarningsAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
   </PropertyGroup>
 
+  <!-- Compilación reproducible: el mismo commit da el mismo binario, se compile en la carpeta que se compile.
+       ContinuousIntegrationBuild cambia las rutas del código fuente por /_/ en el PDB. Sin él, la carpeta del clon entra en
+       el PDB y, a través de él, en el binario AOT: no solo en NativeSsh.dbg, su suma (.gnu_debuglink) y el build-id, sino
+       también en buena parte de .rodata (medido: dos carpetas, 1,27 millones de bytes distintos con el mismo tamaño). Se
+       activa en GitHub Actions y con -p:NativeSshCompilacionReproducible=true (o la variable de entorno del mismo nombre),
+       para compilar en local igual que el workflow y comparar: en un build de desarrollo deja las rutas reales, que el
+       depurador necesita para encontrar los fuentes. El SSH.NET del submódulo tiene su propio Directory.Build.props: lo
+       activa con la variable CI (la define GitHub Actions) y, en local, por la referencia de native_ssh.csproj. RepositoryUrl
+       fijo: si no, SourceLink toma la URL del remoto origin, que cambia de un clon a otro (un fork, una ruta local). La URL
+       del submódulo en .git/config sí entra en el binario (por el SourceLink del PDB): un clon de GitHub la tiene igual que
+       el runner. Ver docs/compilacion.md, «Compilación reproducible». -->
+  <PropertyGroup>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true' or '$(NativeSshCompilacionReproducible)' == 'true'">true</ContinuousIntegrationBuild>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <RepositoryUrl>https://github.com/jcarrillo-dev/native_ssh</RepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+
   <!-- Sistema para el que se compila lo que depende del sistema (*.Linux.cs, *.Windows.cs, *.Unix.cs: la resolución de
        NATIVE_SSH_SOLO_LECTURA por familia): por el RID si lo hay (win-* windows, linux-* linux, los demás unix: osx, freebsd...)
        y si no, el del sistema donde se compila. Solo entra en el binario lo de su sistema. Se puede fijar con
@@ -30,7 +49,19 @@
        un valor de prueba: si lo toma, no era global y se descarta. -->
   <PropertyGroup>
     <NativeSshSistema>_sin_fijar_</NativeSshSistema>
+    <NativeSshSistemaFijado Condition="'$(NativeSshSistema)' != '_sin_fijar_'">true</NativeSshSistemaFijado>
     <NativeSshSistema Condition="'$(NativeSshSistema)' == '_sin_fijar_'"></NativeSshSistema>
+  </PropertyGroup>
+
+  <!-- Fijado con -p:NativeSshSistema, la salida y los intermedios van a bin/<sistema>/ y obj/<sistema>/: con los de siempre, una
+       compilación para Windows en Linux pisaba el NativeSsh.dll de Linux (y lo que lanzan las pruebas fallaba con
+       PlatformNotSupportedException). Va aquí, antes de que el SDK fije BaseIntermediateOutputPath. bin/ y obj/ enteros, fuera
+       de los elementos por defecto: el SDK solo quita los suyos, y los .cs que genera la compilación de siempre en obj/
+       entrarían en esta. -->
+  <PropertyGroup Condition="'$(NativeSshSistemaFijado)' == 'true'">
+    <BaseOutputPath>bin/$(NativeSshSistema)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/$(NativeSshSistema)/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(NativeSshSistema)' == ''">

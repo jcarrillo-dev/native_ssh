@@ -17,4 +17,4 @@ Válido en los tres: literales, `[0-9]`, `[[:space:]]`, `[[:alnum:]_]`, `^`, `$`
 Notas:
 
 - El patrón se busca línea a línea: no hay patrones de varias líneas.
-- Sin grep de GNU (busybox) el motor es `grep -E` y los binarios solo se omiten por su extensión.
+- Sin grep de GNU (busybox) el motor es `grep -E` y los binarios solo se omiten por su extensión (los demás se buscan como texto, sin aviso de los que casan).

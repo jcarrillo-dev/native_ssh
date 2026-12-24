@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using ModelContextProtocol.Protocol;
 using NativeSsh.Herramientas;
+using NativeSsh.Herramientas.Core;
 
 namespace NativeSsh.Test.Utilidades
 {
@@ -30,7 +31,20 @@ namespace NativeSsh.Test.Utilidades
                     throw new InvalidOperationException("El bloque de control lleva la salida.");
 
             ControlComando c = JsonSerializer.Deserialize(control.Text, TipoControl) ?? throw new InvalidOperationException("Bloque de control vacío.");
-            return new ResultadoComando(c.Id, c.Destino, c.Estado, c.CodigoSalida, salida.Text, c.DesdeByte, c.SiguienteByte, c.HasMasSalida, c.HasSalidaDescartada, c.SegundosEjecucion, c.SegundosSinSalida, c.Aviso, c.Archivo, c.Lineas, c.Bytes);
+            return new ResultadoComando(c.Id, c.Destino, c.Estado, c.CodigoSalida, SinRotulo(salida.Text, c), c.DesdeByte, c.SiguienteByte, c.HasMasSalida, c.HasSalidaDescartada, c.SegundosEjecucion, c.SegundosSinSalida, c.Aviso, c.Archivo, c.Lineas, c.Bytes);
+        }
+
+        // Con guardarSalida, la vista previa lleva delante su rótulo (HerramientasSsh.RotuloVistaPrevia): se comprueba que es el
+        // de sus líneas y se quita, para que las pruebas comparen la vista previa. Las del rótulo lo miran en el texto crudo.
+        private static string SinRotulo(string salida, ControlComando control)
+        {
+            if (!salida.StartsWith("[vista previa: ", StringComparison.Ordinal))
+                return salida;
+
+            string esperado = HerramientasSsh.RotuloVistaPrevia(control.Lineas ?? throw new InvalidOperationException("Vista previa sin 'lineas' en el control.")) + "\n";
+            return salida.StartsWith(esperado, StringComparison.Ordinal)
+                ? salida[esperado.Length..]
+                : throw new InvalidOperationException($"El rótulo de la vista previa no es el de sus {control.Lineas} líneas: {salida}");
         }
     }
 }

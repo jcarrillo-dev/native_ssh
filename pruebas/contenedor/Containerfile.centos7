@@ -1,0 +1,24 @@
+# Servidor de pruebas de native_ssh con bash 4.2 (CentOS 7: bash 4.2.46, OpenSSH 7.4): el suelo de bash que se mide. Como
+# Containerfile.rocky8: sudo con la configuración de serie (la regla '%wheel ALL=(ALL) ALL', sin NOPASSWD), un usuario con
+# contraseña del grupo 'wheel' y sshd con autenticación solo por clave; attr, libcap, procps-ng y acl para preparar y
+# comprobar atributos, capacidades, procesos y ACL.
+# CentOS 7 está fuera de soporte: sus repositorios solo quedan en vault.centos.org, así que los .repo de la imagen apuntan
+# allí. OpenSSH 7.4 no conoce 'KbdInteractiveAuthentication' (llegó en 8.7 como sinónimo de la opción vieja): la copia del
+# sshd_config común la cambia por 'ChallengeResponseAuthentication', que es la misma opción con su nombre de entonces.
+# Lo construye y arranca pruebas/contenedor-sudo.sh (podman rootless); las claves se montan en /etc/ns.
+FROM docker.io/library/centos:7
+
+RUN sed -i -e 's/^mirrorlist=/#mirrorlist=/' -e 's|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' \
+        /etc/yum.repos.d/CentOS-*.repo \
+    && yum install -y --setopt=tsflags=nodocs openssh-server sudo attr libcap procps-ng acl util-linux \
+    && yum clean all
+
+ARG CONTRASENA=contrasena-de-prueba
+RUN useradd --create-home --shell /bin/bash --groups wheel prueba \
+    && printf 'prueba:%s\n' "$CONTRASENA" | chpasswd
+
+COPY sshd_config /etc/ns-sshd_config
+RUN sed -i 's/^KbdInteractiveAuthentication /ChallengeResponseAuthentication /' /etc/ns-sshd_config
+
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ns-sshd_config"]

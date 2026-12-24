@@ -1,12 +1,19 @@
 using System.Collections.Concurrent;
 using JCarrillo.AOT.Core.Colecciones.Pooled.Ref;
-using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 
 namespace NativeSsh.Sesion
 {
+    // Las peticiones de la sesión MCP, para ssh_output, ssh_cancel y ssh_status. Se podan (las finalizadas hace más de
+    // RetencionPeticionesFinalizadas y, por encima de MaxPeticionesRetenidas, las finalizadas más antiguas) al registrar una
+    // y al terminar cada una (antes solo al registrar, y tras una ráfaga de peticiones en vuelo que
+    // terminaban sin que llegara ninguna nueva quedaban todas retenidas con sus búferes).
     public sealed class RegistroPeticiones(OpcionesNativeSsh opciones, TimeProvider reloj)
     {
         private readonly ConcurrentDictionary<string, Peticion> _peticiones = new(StringComparer.Ordinal);
+
+        // Una poda a la vez: dos a la vez calculaban el mismo exceso y quitaban de más.
+        private readonly Lock _candadoPoda = new();
 
         public int Cantidad => _peticiones.Count;
 
@@ -14,6 +21,8 @@ namespace NativeSsh.Sesion
         {
             _peticiones[peticion.IdTexto] = peticion;
             Podar();
+            // Fuera del hilo que la finaliza (que puede tener sus candados): ya terminada, se poda enseguida.
+            _ = peticion.Finalizacion.ContinueWith(static (_, registro) => ((RegistroPeticiones)registro!).Podar(), this, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
         public Peticion? Buscar(string idTexto) => _peticiones.TryGetValue(idTexto, out Peticion? peticion) ? peticion : null;
@@ -30,6 +39,12 @@ namespace NativeSsh.Sesion
         }
 
         public void Podar()
+        {
+            lock (_candadoPoda)
+                PodarBajoCandado();
+        }
+
+        private void PodarBajoCandado()
         {
             long ahora = reloj.GetTimestamp();
             foreach ((string? id, Peticion? peticion) in _peticiones)

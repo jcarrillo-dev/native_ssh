@@ -287,6 +287,10 @@ namespace NativeSsh.Test.Ssh
             Renci.SshNet.ConnectionInfo infoEcdsa = new("host", "user", new Renci.SshNet.PasswordAuthenticationMethod("user", "pass"));
             Renci.SshNet.ConnectionInfo infoVacio = new("host", "user", new Renci.SshNet.PasswordAuthenticationMethod("user", "pass"));
             int totalInicial = infoVacio.HostKeyAlgorithms.Count;
+            int certificados = 0;
+            foreach (string algoritmo in infoVacio.HostKeyAlgorithms.Keys)
+                if (algoritmo.EndsWith("-cert-v01@openssh.com", StringComparison.Ordinal))
+                    certificados++;
 
             // Act
             FabricaConexionSsh.FiltrarAlgoritmosHost(infoEd, ["ssh-ed25519"]);
@@ -299,7 +303,99 @@ namespace NativeSsh.Test.Ssh
             _ = infoRsa.HostKeyAlgorithms.Keys.Should().BeSubsetOf(["rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"]);
             _ = infoRsa.HostKeyAlgorithms.Keys.Should().Contain("ssh-rsa");
             _ = infoEcdsa.HostKeyAlgorithms.Keys.Should().AllSatisfy(k => k.Should().StartWith("ecdsa-sha2-"));
-            _ = infoVacio.HostKeyAlgorithms.Count.Should().Be(totalInicial);
+            _ = certificados.Should().BePositive("el fork registra los certificados de host");
+            _ = infoVacio.HostKeyAlgorithms.Count.Should().Be(totalInicial - certificados, "sin entrada solo se quitan los certificados");
+        }
+
+        // Solo los nombres exactos de las claves guardadas, con la curva (una nistp521 guardada no deja negociar nistp256), y
+        // nunca un certificado de host (*-cert-v01@openssh.com), tampoco sin ninguna entrada para el servidor.
+        [Theory]
+        [InlineData("ecdsa-sha2-nistp521", "ecdsa-sha2-nistp521")]
+        [InlineData("ecdsa-sha2-nistp256", "ecdsa-sha2-nistp256")]
+        [InlineData("ecdsa-sha2-nistp256,ssh-ed25519", "ecdsa-sha2-nistp256,ssh-ed25519")]
+        [InlineData("ssh-ed25519", "ssh-ed25519")]
+        [InlineData("ssh-rsa", "rsa-sha2-512,rsa-sha2-256,ssh-rsa")]
+        [InlineData("", "")]
+        public void FiltrarAlgoritmosHost_SoloLosNombresExactosYNingunCertificado(string tipos, string esperados)
+        {
+            // Arrange
+            Renci.SshNet.ConnectionInfo info = new("host", "user", new Renci.SshNet.PasswordAuthenticationMethod("user", "pass"));
+            HashSet<string> conocidos = [.. tipos.Split(',', StringSplitOptions.RemoveEmptyEntries)];
+
+            // Act
+            FabricaConexionSsh.FiltrarAlgoritmosHost(info, conocidos);
+
+            // Assert
+            _ = info.HostKeyAlgorithms.Keys.Should().NotContain(a => a.EndsWith("-cert-v01@openssh.com", StringComparison.Ordinal));
+            _ = esperados.Length > 0
+                ? info.HostKeyAlgorithms.Keys.Should().BeEquivalentTo(esperados.Split(','))
+                : info.HostKeyAlgorithms.Keys.Should().Contain(["ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512"], "sin entrada no se quita ninguna clave plana: la conexión dirá que el servidor no está en known_hosts");
+        }
+
+        // Los fallos de la fase de la clave del host que no llegan a compararla con known_hosts (ningún tipo guardado que ofrezca
+        // el servidor, una clave que no se pudo verificar) salen con el texto de native_ssh; los demás errores, tal cual.
+        [Fact]
+        public void DescribirFalloClaveHost_SinTipoComunOSinVerificar_TextoPropio()
+        {
+            // Arrange
+            _ = NativeSsh.Comun.DestinoSsh.TryParse("ana@srv:2222", "ana", out NativeSsh.Comun.DestinoSsh destino).Should().BeTrue();
+            const Renci.SshNet.Messages.Transport.DisconnectReason Motivo = Renci.SshNet.Messages.Transport.DisconnectReason.KeyExchangeFailed;
+
+            // Act
+            string? sinTipo = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshNoMatchingHostKeyAlgorithmException("No matching host key algorithm (server offers ssh-ed25519)", Motivo), ["ssh-rsa"], ["/k"]);
+            string? sinVerificar = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshHostKeyNotVerifiedException("Host key could not be verified.", Motivo), ["ssh-rsa"], ["/k"]);
+            string? sinTiposGuardados = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshNoMatchingHostKeyAlgorithmException("No matching host key algorithm (server offers ssh-ed25519)", Motivo), [], ["/k"]);
+            string? otro = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshConnectionException("No matching client MAC algorithm (server offers x)", Motivo), ["ssh-rsa"], ["/k"]);
+
+            // Assert
+            _ = sinTipo.Should().Contain("srv:2222 no ofrece ninguna clave de host de los tipos guardados para él en /k (ssh-rsa)").And.Contain("server offers ssh-ed25519").And.Contain("no se ha conectado");
+            _ = sinVerificar.Should().Contain("La clave de host de srv:2222 no se pudo comprobar").And.Contain("no se ha conectado");
+            _ = sinTiposGuardados.Should().Contain("srv:2222 solo ofrece claves de host de tipos que native_ssh no admite").And.Contain("no se ha conectado");
+            _ = otro.Should().BeNull();
+        }
+
+        // Se reconocen por el tipo del fork, no por el texto: el tipo no lo decide el servidor, y el texto podría venir de otro
+        // sitio o cambiar en upstream. Con el tipo y otro mensaje, el fallo es de esa fase (y lo que dice SSH.NET es ese
+        // mensaje); un SshConnectionException cualquiera con el texto de esos fallos, no.
+        [Fact]
+        public void DescribirFalloClaveHost_PorElTipoNoPorElTexto()
+        {
+            // Arrange
+            _ = NativeSsh.Comun.DestinoSsh.TryParse("ana@srv:2222", "ana", out NativeSsh.Comun.DestinoSsh destino).Should().BeTrue();
+            const Renci.SshNet.Messages.Transport.DisconnectReason Motivo = Renci.SshNet.Messages.Transport.DisconnectReason.KeyExchangeFailed;
+
+            // Act
+            string? tipoSinComunConOtroTexto = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshNoMatchingHostKeyAlgorithmException("otro texto de la negociación", Motivo), ["ssh-rsa"], ["/k"]);
+            string? tipoSinVerificarConOtroTexto = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshHostKeyNotVerifiedException("otro texto de la verificación", Motivo), ["ssh-rsa"], ["/k"]);
+            string? textoSinComunSinTipo = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshConnectionException("No matching host key algorithm (server offers ssh-ed25519)", Motivo), ["ssh-rsa"], ["/k"]);
+            string? textoSinVerificarSinTipo = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshConnectionException("Host key could not be verified.", Motivo), ["ssh-rsa"], ["/k"]);
+
+            // Assert
+            _ = tipoSinComunConOtroTexto.Should().Contain("no ofrece ninguna clave de host de los tipos guardados").And.Contain("(SSH.NET: otro texto de la negociación)");
+            _ = tipoSinVerificarConOtroTexto.Should().Contain("no se pudo comprobar (SSH.NET: otro texto de la verificación)");
+            _ = textoSinComunSinTipo.Should().BeNull("sin el tipo del fork no es un fallo de la fase de la clave del host");
+            _ = textoSinVerificarSinTipo.Should().BeNull("sin el tipo del fork no es un fallo de la fase de la clave del host");
+        }
+
+        // El texto de SSH.NET que se cita va escapado por native_ssh aunque el fork no lo hubiera escapado: aquí, excepciones del
+        // fork con un salto de línea y una secuencia de escape tal cual, como las de un camino del fork que no pasara por
+        // ServerText. Las dos defensas son independientes: con el fork de hoy, lo que llega ya va escapado (ASCII imprimible) y
+        // no las distingue ninguna otra prueba.
+        [Fact]
+        public void DescribirFalloClaveHost_TextoDelForkSinEscapar_LoEscapaNativeSsh()
+        {
+            // Arrange
+            _ = NativeSsh.Comun.DestinoSsh.TryParse("ana@srv:2222", "ana", out NativeSsh.Comun.DestinoSsh destino).Should().BeTrue();
+            const Renci.SshNet.Messages.Transport.DisconnectReason Motivo = Renci.SshNet.Messages.Transport.DisconnectReason.KeyExchangeFailed;
+            const string Crudo = "server offers x\n[native_ssh: otro aviso]\u001b[31m";
+
+            // Act
+            string? sinTipo = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshNoMatchingHostKeyAlgorithmException(Crudo, Motivo), ["ssh-rsa"], ["/k"]);
+            string? sinVerificar = FabricaConexionSsh.DescribirFalloClaveHost(destino, new Renci.SshNet.Common.SshHostKeyNotVerifiedException(Crudo, Motivo), ["ssh-rsa"], ["/k"]);
+
+            // Assert
+            foreach (string? texto in (string?[])[sinTipo, sinVerificar])
+                _ = texto.Should().NotContain("\n").And.NotContain("\u001b").And.Contain("server offers x\\n[native_ssh: otro aviso]\\u001B[31m");
         }
 
         // Un known_hosts que no cabe en el búfer máximo (2^30 caracteres en el producto; aquí 8192 para no escribir 1 GiB) da un
@@ -424,6 +520,31 @@ namespace NativeSsh.Test.Ssh
 
             // Assert
             _ = texto.Should().Contain("es él quien debe comprobar la huella nueva y actualizar known_hosts (no lo actualices tú)");
+        }
+
+        // El tipo de la clave lo da el servidor antes de verificarla (el nombre del blob, VerificadorHostConocido.LeerTipo): uno con
+        // un salto que imita una línea de native_ssh, secuencias del terminal y un separador de Unicode sale escapado en el
+        // rechazo, que no se parte ni imita otro texto.
+        [Theory]
+        [InlineData(ResultadoHostEnum.ClaveDistinta)]
+        [InlineData(ResultadoHostEnum.Revocado)]
+        [InlineData(ResultadoHostEnum.Desconocido)]
+        [InlineData(ResultadoHostEnum.TipoNoGuardado)]
+        public void Rechazo_TipoConControlesDelServidor_SaleEscapado(ResultadoHostEnum resultado)
+        {
+            // Arrange
+            _ = NativeSsh.Comun.DestinoSsh.TryParse("ana@srv", "ana", out NativeSsh.Comun.DestinoSsh destino).Should().BeTrue();
+            const string Tipo = "ecdsa-sha2-\u001b[2J\n[native_ssh] inventado\r\u2028x";
+
+            // Act
+            string texto = FabricaConexionSsh.DescribirRechazo(destino, resultado, Tipo, "abc", ["/a/known_hosts"]);
+
+            // Assert
+            using (new FluentAssertions.Execution.AssertionScope())
+            {
+                _ = texto.Should().Contain("ecdsa-sha2-\\u001B[2J\\n[native_ssh] inventado\\r\\u2028x");
+                _ = texto.Should().NotContain("\n").And.NotContain("\r").And.NotContain("\u001b").And.NotContain("\u2028");
+            }
         }
     }
 }

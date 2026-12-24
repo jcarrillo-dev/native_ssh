@@ -1,11 +1,11 @@
 using FluentAssertions;
 using NativeSsh.Comun;
 using NativeSsh.Sesion;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
 
 namespace NativeSsh.Test.Sesion
 {
-    public class PeticionTests
+    public partial class PeticionTests
     {
         private static Peticion Nueva(TimeProvider? reloj = null)
         {
@@ -236,8 +236,8 @@ namespace NativeSsh.Test.Sesion
         }
 
         // La respuesta que ya recorrió la cadena suelta su enlace solo si sigue siendo el que recorrió: si entretanto la
-        // compactación lo cambió (la petición está en medio de la cadena), el nuevo no se pisa (mutación Q02 de la revisión
-        // del tramo 1-septies: soltar sin comparar).
+        // compactación lo cambió (la petición está en medio de la cadena), el nuevo no se pisa (soltarlo
+        // sin comparar lo pisaría).
         [Fact]
         public void SoltarAnteriorConTecleadoDescartado_NoPisaUnEnlaceNuevo()
         {
@@ -267,7 +267,7 @@ namespace NativeSsh.Test.Sesion
             // Arrange
             Peticion peticion = Nueva();
             _ = peticion.TryMarcarEjecutando();
-            peticion.Salida.RegistrarSecreto("Clave-9xZ"u8);
+            _ = peticion.Salida.RegistrarSecreto("Clave-9xZ"u8);
             peticion.Salida.Escribir("fin Clave"u8);
             long antes = peticion.Salida.Longitud;
 
@@ -280,6 +280,24 @@ namespace NativeSsh.Test.Sesion
             _ = antes.Should().Be(4);
             _ = peticion.Salida.Longitud.Should().Be(9);
             _ = System.Text.Encoding.UTF8.GetString(destino, 0, copiados).Should().Be("fin *****");
+        }
+
+        // El registro conserva las peticiones terminadas: de un comando enorme solo queda el principio; sin terminar, entero.
+        [Fact]
+        public void AlTerminar_DeUnComandoEnormeSoloQuedaElPrincipio()
+        {
+            // Arrange
+            _ = DestinoSsh.TryParse("ana@servidor", "x", out DestinoSsh destino);
+            string comando = new('c', Peticion.MaxCaracteresRetenidos + 1);
+            Peticion peticion = new(destino, comando, TimeSpan.FromSeconds(10), 1024, TimeProvider.System);
+            int enCurso = peticion.Comando.Length;
+
+            // Act
+            _ = peticion.TryFinalizar(EstadoPeticionEnum.Error, 1, "fin");
+
+            // Assert
+            _ = enCurso.Should().Be(comando.Length);
+            _ = peticion.Comando.Length.Should().Be(Peticion.MaxCaracteresRetenidos);
         }
     }
 }

@@ -17,6 +17,16 @@ variantes=("$@")
 mkdir -p "$salida"
 salida="$(cd "$salida" && pwd)"
 
+# Versiones de los paquetes de Debian que entran en el enlazado: para recompilar después igual (empaquetado/reproducir-linux.sh).
+if command -v dpkg-query >/dev/null; then
+  dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\n' clang 'clang-[0-9]*' binutils libc6-dev libgcc-12-dev zlib1g-dev 2>/dev/null \
+    | awk '$1 == "ii" { print $2, $3 }' || true
+fi
+
+# Restauración con los packages.lock.json: falla si una versión o el hash de un paquete no es el del bloqueo. Sin -r: el
+# bloqueo tiene los RID de las Releases (RuntimeIdentifiers del csproj) y con -r la restauración solo vería uno.
+dotnet restore native_ssh/native_ssh.csproj --locked-mode
+
 for variante in "${variantes[@]}"; do
   case "$variante" in
     normal) ilc="" ;;
@@ -28,7 +38,7 @@ for variante in "${variantes[@]}"; do
   # Sin restos de la variante anterior: el enlazado nativo de AOT se rehace entero.
   rm -rf -- native_ssh/obj/Release/net10.0/linux-x64 native_ssh/bin/Release/net10.0/linux-x64 "$salida/$variante"
   echo "::group::dotnet publish linux-x64 $variante"
-  dotnet publish native_ssh/native_ssh.csproj -c Release -r linux-x64 ${ilc:+-p:IlcInstructionSet=$ilc} -o "$salida/$variante"
+  dotnet publish native_ssh/native_ssh.csproj -c Release -r linux-x64 --no-restore ${ilc:+-p:IlcInstructionSet=$ilc} -o "$salida/$variante"
   echo "::endgroup::"
 
   binario="$salida/$variante/NativeSsh"

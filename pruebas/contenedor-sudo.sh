@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Servidores de pruebas con sudo REAL en contenedores podman rootless (Debian estable y Alpine). Nunca usa sudo en la
-# máquina ni cambia su configuración: todo pasa dentro de contenedores del usuario, con el puerto publicado solo en
-# 127.0.0.1.
+# Servidores de pruebas con sudo REAL en contenedores podman rootless (Debian estable, Alpine, CentOS Stream y UBI).
+# Nunca usa sudo en la máquina ni cambia su configuración: todo pasa dentro de contenedores del usuario, con el puerto
+# publicado solo en 127.0.0.1.
 #
 # Uso: pruebas/contenedor-sudo.sh construir|iniciar|parar|root|disponible <distro>
 #      pruebas/contenedor-sudo.sh gemelos iniciar|parar
@@ -22,17 +22,30 @@
 #                       el usuario de prueba).
 #   gemelos parar       elimina los dos contenedores y su red.
 #   limpiar             elimina todos los contenedores, redes e imágenes creados por este script (también restos de una
-#                       ejecución interrumpida). Conserva las imágenes base descargadas (debian:13-slim, alpine:3.24).
+#                       ejecución interrumpida). Conserva las imágenes base descargadas (debian:13-slim, alpine:3.24,
+#                       centos:stream10 y ubi9/ubi).
 #
-# Distros: debian, alpine y sinbash (pruebas/contenedor/Containerfile.<distro>). sinbash es Alpine sin bash instalado,
-# con el ash de busybox como shell de login (S4: qué hace native_ssh en un servidor sin bash).
+# Distros: debian, alpine, sinbash, centos y ubi (pruebas/contenedor/Containerfile.<distro>). sinbash es Alpine sin bash
+# instalado, con el ash de busybox como shell de login (qué hace native_ssh en un servidor sin bash). centos (CentOS
+# Stream 10) y ubi (UBI 9) son la familia Red Hat: la rama de desarrollo de la próxima versión de RHEL y la imagen
+# oficial construida con los paquetes del RHEL actual. rocky8 (Rocky Linux 8, bash 4.4) y ubuntu2004 (Ubuntu 20.04, bash 5.0):
+# versiones de bash antiguas que se miden; centos7 (CentOS 7, bash 4.2.46): la más antigua, el suelo medido.
 # Deja en pruebas/.estado-contenedor-<distro>/ (o en NATIVE_SSH_DIR_ESTADO): cliente_ed25519, known_hosts, puerto,
 # contenedor, usuario y contrasena. Puerto: NATIVE_SSH_PUERTO_CONTENEDOR (entre 23000 y 25999, para que cada ejecución
-# en paralelo use su rango; por defecto 25352 para debian, 25362 para alpine y 25392 para sinbash: fuera del rango
-# X400-X999 de los sshd manuales de las pruebas con el puerto de pruebas por defecto y distintos de los gemelos, 25372 y
-# 25382).
+# en paralelo use su rango; por defecto 25352 para debian, 25362 para alpine, 25392 para sinbash, 25312 para centos, 25322
+# para ubi, 25302 para centos7, 25332 para rocky8 y 25342 para ubuntu2004: fuera del rango X400-X999 de los sshd manuales de las pruebas con el puerto de pruebas por defecto y
+# distintos de los gemelos, 25372 y 25382).
+# NATIVE_SSH_CONTENEDOR_SFTP=1 (con iniciar): el sshd del contenedor tiene además el subsistema sftp (internal-sftp).
 # Usuario de prueba: 'prueba', contraseña 'contrasena-de-prueba' (solo existe dentro del contenedor), sudo con contraseña.
 set -euo pipefail
+# Sin volcados de memoria de nada de lo que se lanza desde aquí (sshd, sus sesiones, el binario): un aborto deja su
+# entrada en coredumpctl, pero no guarda la memoria del proceso.
+ulimit -c 0
+
+# Ningún podman de este script escribe en el journal del usuario: sin eventos (--events-backend=none, opción global, en
+# todas las órdenes) y el log de cada contenedor a un fichero de su directorio de estado (k8s-file), no a journald. El
+# journal tiene tope y lo que escribían las pruebas (cientos de líneas por minuto) desplazaba la historia del usuario.
+podman() { command podman --events-backend=none "$@"; }
 
 RAIZ="$(cd "$(dirname "$0")" && pwd)"
 ETIQUETA="io.native-ssh.pruebas=contenedor-sudo"
@@ -42,8 +55,8 @@ CONTRASENA="contrasena-de-prueba"
 
 distro_valida() {
     case "${1:-}" in
-        debian|alpine|sinbash) ;;
-        *) echo "Distro desconocida: '${1:-}' (debian, alpine o sinbash)" >&2; exit 2 ;;
+        debian|alpine|sinbash|centos|ubi|rocky8|ubuntu2004|centos7) ;;
+        *) echo "Distro desconocida: '${1:-}' (debian, alpine, sinbash, centos, ubi, rocky8, ubuntu2004 o centos7)" >&2; exit 2 ;;
     esac
 }
 
@@ -54,6 +67,11 @@ puerto_por_defecto() {
         debian) echo 25352 ;;
         alpine) echo 25362 ;;
         sinbash) echo 25392 ;;
+        centos) echo 25312 ;;
+        ubi) echo 25322 ;;
+        rocky8) echo 25332 ;;
+        ubuntu2004) echo 25342 ;;
+        centos7) echo 25302 ;;
     esac
 }
 
@@ -137,8 +155,16 @@ iniciar() {
     # que el servidor no necesita.
     mkdir -p "$dir/montaje"
     cp "$dir/host_ed25519" "$dir/authorized_keys" "$dir/montaje/"
+    # NATIVE_SSH_CONTENEDOR_SFTP=1: sshd con el subsistema sftp (internal-sftp, sin cambiar la imagen ni su sshd_config),
+    # para ssh_upload_file y ssh_download_file por sftp; sin ella, como siempre, sin sftp (su vía de reserva por exec).
+    local orden=()
+    if [[ "${NATIVE_SSH_CONTENEDOR_SFTP:-}" == 1 ]]; then
+        orden=(/usr/sbin/sshd -D -e -f /etc/ns-sshd_config -o "Subsystem=sftp internal-sftp")
+    fi
+    rm -f "$dir/contenedor.log"
     podman run --detach --rm --name "$contenedor" --label "$ETIQUETA" --hostname "ns-$distro" \
-        --publish "127.0.0.1:$puerto:22" --volume "$dir/montaje:/etc/ns:ro" "$imagen" >/dev/null
+        --log-driver=k8s-file --log-opt "path=$dir/contenedor.log" \
+        --publish "127.0.0.1:$puerto:22" --volume "$dir/montaje:/etc/ns:ro" "$imagen" "${orden[@]}" >/dev/null
     echo "$contenedor" > "$dir/contenedor"
     for _ in $(seq 1 100); do
         if responde "$puerto"; then
@@ -155,10 +181,15 @@ iniciar() {
 }
 
 root() {
-    local dir
+    local dir sin_sesion=()
     dir="$(directorio_estado "$1")"
     shift
-    podman exec --user 0 "$(cat "$dir/contenedor")" sh -c "$1"
+    # Sin anotar la orden en la base de datos de podman, si el instalado lo ofrece: es una para todos sus contenedores y las
+    # órdenes de otras pasadas la harían esperar (como ServidorContenedor.SinSesion en las pruebas).
+    if [[ "$(podman exec --help)" == *--no-session* ]]; then
+        sin_sesion=(--no-session)
+    fi
+    podman exec "${sin_sesion[@]}" --user 0 "$(cat "$dir/contenedor")" sh -c "$1"
 }
 
 limpiar() {
@@ -273,7 +304,9 @@ iniciar_gemelos() {
     for n in a b; do
         if [[ "$n" == a ]]; then puerto="$puerto_a"; else puerto="$puerto_b"; fi
         contenedor="ns-gemelo-$n-$puerto_a"
+        rm -f "$dir/contenedor-$n.log"
         podman run --detach --rm --name "$contenedor" --label "$ETIQUETA" --hostname "gemelo-$n" --network "$red" \
+            --log-driver=k8s-file --log-opt "path=$dir/contenedor-$n.log" \
             --network-alias "gemelo-$n" --publish "127.0.0.1:$puerto:22" --volume "$dir/montaje:/etc/ns:ro" "$imagen" >/dev/null
         echo "$contenedor" >> "$dir/contenedores"
     done

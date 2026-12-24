@@ -1,4 +1,4 @@
-using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 
 namespace NativeSsh.Sesion
 {
@@ -34,6 +34,24 @@ namespace NativeSsh.Sesion
                 estado.Intentos.Enqueue(ahora);
                 espera = TimeSpan.Zero;
                 return true;
+            }
+        }
+
+        // Devuelve la reserva de un intento que no llegó a la red (un rechazo local antes de conectar): quita el intento más
+        // reciente de la ventana, sin tocar los fallos seguidos ni la espera.
+        public void DeshacerReserva(string clave)
+        {
+            lock (_candado)
+            {
+                // La cola va del más antiguo al más reciente: se vuelven a poner todos menos el último.
+                Queue<long> intentos = Obtener(clave).Intentos;
+                int cuantos = intentos.Count;
+                for (int i = 0; i < cuantos; i++)
+                {
+                    long intento = intentos.Dequeue();
+                    if (i < cuantos - 1)
+                        intentos.Enqueue(intento);
+                }
             }
         }
 

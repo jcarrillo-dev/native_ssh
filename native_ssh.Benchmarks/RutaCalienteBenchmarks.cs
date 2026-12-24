@@ -2,13 +2,14 @@ using System.Buffers;
 using System.Text;
 using BenchmarkDotNet.Attributes;
 using NativeSsh.Buffers;
-using NativeSsh.Herramientas;
-using NativeSsh.Protocolo;
-using NativeSsh.Sesion;
+using NativeSsh.Herramientas.Core;
+using NativeSsh.Protocolo.Comando;
+using NativeSsh.Protocolo.Salida;
+using NativeSsh.Sesion.Shell;
 
 namespace NativeSsh.Benchmarks
 {
-    // Línea base de la ruta caliente (D11). Objetivo para optimizar después: 0 B asignados
+    // Línea base de la ruta caliente. Objetivo para optimizar después: 0 B asignados
     // en Escaner, Constructor y LimpiarAnsi; en BufferSalida solo los segmentos del pool.
     public class RutaCalienteBenchmarks
     {
@@ -25,6 +26,8 @@ namespace NativeSsh.Benchmarks
 
         private static readonly Guid Id = Guid.Parse("0123456789abcdef0123456789abcdef");
         private static readonly Guid Centinela = Guid.Parse("fedcba9876543210fedcba9876543210");
+        private static readonly IdentidadShell Identidad = new(123456, 789, Guid.Parse("fedcba9876543210fedcba9876543210"));
+        private static readonly RutasShell Rutas = new("/usr/bin/bash", "/usr/bin/env", "/usr/bin/base64", "/usr/bin/stty", "500:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0");
 
         private readonly EscanerMarcador _escaner = new(TamanoBloque);
         private readonly ArrayBufferWriter<byte> _escritor = new(64 * 1024);
@@ -73,7 +76,7 @@ namespace NativeSsh.Benchmarks
         public int Constructor_Comando()
         {
             _escritor.ResetWrittenCount();
-            ConstructorComando.EscribirComando(_comando, Id, Centinela, _escritor);
+            ConstructorComando.EscribirComando(_comando, Id, Centinela, _escritor, Identidad, Rutas, "/srv/app");
             return _escritor.WrittenCount;
         }
 

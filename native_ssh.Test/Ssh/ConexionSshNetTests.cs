@@ -13,6 +13,7 @@ namespace NativeSsh.Test.Ssh
             "conexion" => new SshConnectionException("Client not connected."),
             "handleNulo" => new ArgumentNullException("waitHandle"),
             "liberado" => new ObjectDisposedException("Renci.SshNet.SshClient"),
+            "canalLiberado" => new ObjectDisposedException("Renci.SshNet.Channels.ChannelSession"),
             "pty" => new SshException("The pseudo-terminal request was not accepted by the server. Consult the server log for more information."),
             "maxSessions" => new SshException("Failed to open a channel after 1 attempts."),
             "otroArgumento" => new ArgumentNullException("terminalName"),
@@ -21,8 +22,9 @@ namespace NativeSsh.Test.Ssh
 
         [Theory]
         [InlineData("conexion", true)]
-        [InlineData("handleNulo", true)]
+        [InlineData("handleNulo", false)]
         [InlineData("liberado", true)]
+        [InlineData("canalLiberado", true)]
         [InlineData("pty", false)]
         [InlineData("maxSessions", false)]
         [InlineData("otroArgumento", false)]

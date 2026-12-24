@@ -3,8 +3,11 @@ using System.Runtime.Versioning;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Herramientas;
+using NativeSsh.Herramientas.Core;
 using NativeSsh.Sesion;
+using NativeSsh.Sesion.Shell;
 using NativeSsh.Ssh;
 using NativeSsh.Test.Sesion.Falsos;
 using NativeSsh.Test.Utilidades;
@@ -17,6 +20,9 @@ namespace NativeSsh.Test.Ssh
     [SupportedOSPlatform("linux")]
     public sealed partial class SesionesConConfiguracionSshTests : IDisposable
     {
+        // Lo que escribe el comando 'pregunta' antes de leer la respuesta (10 bytes en UTF-8, que el falso entrega en trozos).
+        private const string Pregunta = "¿Nombre? ";
+
         private static readonly TimeSpan Limite = TimeSpan.FromSeconds(10);
 
         // Los IdentityFile '/k/…' de las configuraciones de estas pruebas, como los lee native_ssh con el ssh que resuelve: en
@@ -28,7 +34,7 @@ namespace NativeSsh.Test.Ssh
         private readonly string _directorio = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"ns_cfg_ses_{Guid.NewGuid():N}")).FullName;
         private readonly FabricaFalsa _fabrica = new(comando => comando switch
         {
-            "pregunta" => new RespuestaFalsa("¿Nombre? ", 0, ComportamientoFalsoEnum.PideEntrada),
+            "pregunta" => new RespuestaFalsa(Pregunta, 0, ComportamientoFalsoEnum.PideEntrada),
             "largo" => new RespuestaFalsa("", 0, ComportamientoFalsoEnum.Colgado),
             _ => new RespuestaFalsa($"eco:{comando}\n")
         });
@@ -215,12 +221,19 @@ namespace NativeSsh.Test.Ssh
             // Arrange
             EscribirConfiguracion();
             ResultadoComando pregunta = await Herramientas.EjecutarAsync("cuenta-a", "pregunta", esperarSegundos: 0).ComoComando();
-            await EsperasPrueba.EsperarHastaAsync(() => _gestor.BuscarPeticion(pregunta.Id).Salida.Longitud > 0);
+            // La pregunta entera desde 0, dada con ssh_output como hace el modelo antes de enviar, como en
+            // HerramientasSshTests.Input_DevuelveLaSalidaPosteriorAlEnvio: el falso la da en trozos de 7 bytes, y la respuesta de
+            // ssh_exec pudo dar ya parte de ella. Leída así cuenta como dada, así que la respuesta de ssh_input empieza detrás de
+            // ella sea cual sea el troceado; antes se esperaba a que hubiera algo, y con solo el primer trozo ssh_output daba ese
+            // trozo y la respuesta de ssh_input empezaba en el resto de la pregunta.
+            await EsperasPrueba.EsperarSalidaAsync(_gestor, pregunta.Id, Pregunta);
+            ResultadoComando dada = await Herramientas.LeerSalidaAsync(pregunta.Id, desdeByte: 0).ComoComando();
 
             // Act
             ResultadoComando respuesta = await Herramientas.EnviarEntradaAsync(pregunta.Id, "ana", esperarSegundos: 5).ComoComando();
 
             // Assert
+            _ = dada.Salida.Should().Be(Pregunta);
             _ = respuesta.Estado.Should().Be(EstadoPeticionEnum.Completado);
             _ = respuesta.Salida.Should().Be("recibido:ana\n");
         }

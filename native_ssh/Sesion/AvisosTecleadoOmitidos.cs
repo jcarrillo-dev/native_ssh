@@ -1,4 +1,4 @@
-using NativeSsh.Protocolo;
+using NativeSsh.Protocolo.Comando;
 
 namespace NativeSsh.Sesion
 {

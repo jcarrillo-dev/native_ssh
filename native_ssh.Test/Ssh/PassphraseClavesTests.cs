@@ -4,8 +4,10 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using JCarrillo.AOT.Core.Colecciones.Pooled.Ref;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Ssh;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
+using NativeSsh.Test.Utilidades.Procesos;
 using Renci.SshNet;
 
 namespace NativeSsh.Test.Ssh
@@ -28,8 +30,7 @@ namespace NativeSsh.Test.Ssh
         }
 
         // Formatos: OpenSSH (el de ssh-keygen por defecto), PEM (PKCS#1, «Proc-Type: 4,ENCRYPTED») y PKCS#8 («BEGIN
-        // ENCRYPTED PRIVATE KEY»): SSH.NET avisa de la falta de passphrase con una excepción propia en los dos primeros, pero
-        // no en PKCS#8.
+        // ENCRYPTED PRIVATE KEY»): SSH.NET avisa de la falta de passphrase con una excepción propia en los tres.
         public static TheoryData<string, string> Formatos => new()
         {
             { "ed25519", "OpenSSH" },
@@ -153,7 +154,7 @@ namespace NativeSsh.Test.Ssh
             _ = claves.Should().BeEmpty();
             string motivo = motivos.Should().ContainSingle().Subject;
             _ = motivo.Should().Contain(ruta).And.Contain("cifrada con passphrase").And.Contain("no hay ninguna configurada")
-                .And.Contain("NATIVE_SSH_PASSPHRASE_FICHERO").And.Contain("NATIVE_SSH_PASSPHRASE");
+                .And.Contain("NATIVE_SSH_PASSPHRASE_FICHERO (solo en Linux)").And.Contain("o NATIVE_SSH_PASSPHRASE.");
             _ = _log.Entradas.Should().Contain(e => e.Nivel == LogLevel.Warning && e.Mensaje.Contains(ruta, StringComparison.Ordinal) && e.Mensaje.Contains("cifrada con passphrase", StringComparison.Ordinal));
         }
 
@@ -382,10 +383,20 @@ namespace NativeSsh.Test.Ssh
             string lenta = Path.Combine(_directorio, "lenta");
             _ = BashLocal.Ejecutar($"ssh-keygen -q -t ed25519 -a 128 -N '{Frase}' -f '{lenta}' -C lenta");
             string rapida = Clave("ed25519", "OpenSSH", "");
-            using FabricaConexionSsh fabrica = Fabrica(frase: Frase);
+            // La rápida empieza cuando la lenta ya va a abrirse (su gancho), no tras una espera fija: con carga, la lenta podía no
+            // haber empezado aún y la prueba no medía lo que dice.
+            TaskCompletionSource abriendoLenta = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using FabricaConexionSsh fabrica = new(new OpcionesNativeSsh { Passphrase = Frase }, new VerificadorHostConocido([Path.Combine(_directorio, "known_hosts")]), new LoggerDe<FabricaConexionSsh>(_log))
+            {
+                AntesDeAbrirParaPruebas = ruta =>
+                {
+                    if (ruta == lenta)
+                        _ = abriendoLenta.TrySetResult();
+                }
+            };
             System.Diagnostics.Stopwatch reloj = System.Diagnostics.Stopwatch.StartNew();
             Task<IReadOnlyList<PrivateKeyFile>> cargaLenta = Task.Run(() => Cargar(fabrica, lenta).Claves);
-            await Task.Delay(200);
+            await abriendoLenta.Task.WaitAsync(TimeSpan.FromSeconds(60));
 
             // Act
             System.Diagnostics.Stopwatch rapidaReloj = System.Diagnostics.Stopwatch.StartNew();
@@ -438,6 +449,97 @@ namespace NativeSsh.Test.Ssh
             _ = motivos.Should().ContainSingle().Which.Should().Contain($"La clave {ruta} no se pudo cargar").And.NotContain("passphrase");
         }
 
+        // Un fichero que dice ENCRYPTED en la cabecera pero cuyo cuerpo no es una clave (dañado): SSH.NET lo rechaza sin decir
+        // que falta la passphrase y por la cabecera no se distingue de una clave cifrada, así que el motivo no puede afirmar
+        // solo que le falta la passphrase: lleva lo que dijo SSH.NET al abrirlo sin ella, que es la causa si está dañado.
+        [Theory]
+        [InlineData("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nno-es-base64@@@\n-----END RSA PRIVATE KEY-----\n")]
+        [InlineData("-----BEGIN ENCRYPTED PRIVATE KEY-----\nno-es-base64@@@\n-----END ENCRYPTED PRIVATE KEY-----\n")]
+        [Trait("Categoria", "SoloLinux")]
+        public void ClaveConCabeceraCifradaYCuerpoDanado_SinPassphrase_ElMotivoLlevaElErrorDeSshNet(string contenido)
+        {
+            // Arrange
+            string ruta = Path.Combine(_directorio, $"danada_{Guid.NewGuid():N}");
+            File.WriteAllText(ruta, contenido);
+            File.SetUnixFileMode(ruta, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            string errorSshNet = ErrorAlAbrirSinPassphrase(ruta);
+            using FabricaConexionSsh fabrica = Fabrica();
+
+            // Act
+            (IReadOnlyList<PrivateKeyFile> claves, List<string> motivos) = Cargar(fabrica, ruta);
+
+            // Assert
+            _ = claves.Should().BeEmpty();
+            _ = motivos.Should().ContainSingle().Which.Should().Contain("cifrada con passphrase").And.Contain("dañada").And.Contain(errorSshNet);
+        }
+
+        // Lo mismo con una passphrase configurada: el motivo no se queda en «es incorrecta»; dice también que puede estar dañada,
+        // con el primer error de SSH.NET.
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public void ClaveConCabeceraCifradaYCuerpoDanado_ConPassphrase_ElMotivoDiceQuePuedeEstarDanada()
+        {
+            // Arrange
+            string ruta = Path.Combine(_directorio, $"danada_{Guid.NewGuid():N}");
+            File.WriteAllText(ruta, "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nno-es-base64@@@\n-----END RSA PRIVATE KEY-----\n");
+            File.SetUnixFileMode(ruta, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            string errorSshNet = ErrorAlAbrirSinPassphrase(ruta);
+            using FabricaConexionSsh fabrica = Fabrica(frase: Frase);
+
+            // Act
+            (IReadOnlyList<PrivateKeyFile> claves, List<string> motivos) = Cargar(fabrica, ruta);
+
+            // Assert
+            _ = claves.Should().BeEmpty();
+            _ = motivos.Should().ContainSingle().Which.Should().Contain("la passphrase de NATIVE_SSH_PASSPHRASE no la abre").And.Contain("dañada").And.Contain(errorSshNet);
+            SinRastroDeLaFrase(motivos);
+        }
+
+        private static string ErrorAlAbrirSinPassphrase(string ruta)
+        {
+            try
+            {
+                using PrivateKeyFile clave = new(ruta);
+            }
+            catch (Exception ex)
+            {
+                // La prueba necesita el texto exacto de SSH.NET para comprobar que llega al motivo.
+                return ex.Message;
+            }
+
+            throw new InvalidOperationException($"SSH.NET abrió {ruta} sin passphrase: no está dañada.");
+        }
+
+        // La clave se comprueba (permisos) y después la abre SSH.NET por su ruta: si cambia entre medias (fecha, tamaño o
+        // permisos), no se usa en esa conexión y la siguiente la vuelve a comprobar.
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public void ClaveQueCambiaEntreLaComprobacionYLaApertura_NoSeUsaEnEsaConexion()
+        {
+            // Arrange
+            string ruta = Clave("ed25519", "OpenSSH", "");
+            File.SetUnixFileMode(ruta, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            int cambios = 0;
+            using FabricaConexionSsh fabrica = new(new OpcionesNativeSsh(), new VerificadorHostConocido([Path.Combine(_directorio, "known_hosts")]), new LoggerDe<FabricaConexionSsh>(_log))
+            {
+                AntesDeAbrirParaPruebas = r =>
+                {
+                    if (cambios++ == 0)
+                        File.AppendAllText(r, "\n");
+                }
+            };
+
+            // Act
+            (IReadOnlyList<PrivateKeyFile> primera, List<string> motivosPrimera) = Cargar(fabrica, ruta);
+            (IReadOnlyList<PrivateKeyFile> segunda, List<string> motivosSegunda) = Cargar(fabrica, ruta);
+
+            // Assert
+            _ = primera.Should().BeEmpty();
+            _ = motivosPrimera.Should().ContainSingle().Which.Should().Contain($"La clave {ruta} no se pudo cargar").And.Contain("cambió mientras");
+            _ = segunda.Should().ContainSingle();
+            _ = motivosSegunda.Should().BeEmpty();
+        }
+
         // Sin ninguna clave utilizable, el error de la conexión lleva el motivo de cada clave (no la passphrase).
         [Fact]
         [Trait("Categoria", "SoloLinux")]
@@ -454,10 +556,34 @@ namespace NativeSsh.Test.Ssh
             Func<Task> conectar = () => fabrica.ConectarAsync(destino, CancellationToken.None);
 
             // Assert
-            string mensaje = (await conectar.Should().ThrowAsync<NativeSshException>()).Which.Message;
+            NativeSshException error = (await conectar.Should().ThrowAsync<NativeSshException>()).Which;
+            string mensaje = error.Message;
+            _ = error.IsAntesDeLaRed.Should().BeTrue("no se ha tocado la red: no cuenta en el limitador");
             _ = mensaje.Should().Contain("No hay credenciales para ana@127.0.0.1:1").And.Contain(cifrada).And.Contain(otra)
                 .And.Contain("la passphrase de NATIVE_SSH_PASSPHRASE no la abre").And.NotContain("no están soportadas");
             SinRastroDeLaFrase([mensaje]);
+        }
+        // Una clave con permisos abiertos (0644) es una clave que no se puede usar, y sin otra
+        // credencial el error real de la conexión sale antes de tocar la red (IsAntesDeLaRed: no cuenta en el limitador) y
+        // nombra el motivo. Hasta ahora solo se probaba con claves cifradas.
+        [Fact]
+        [Trait("Categoria", "SoloLinux")]
+        public async Task ClaveConPermisosAbiertos_SinOtraCredencial_FallaAntesDeLaRed()
+        {
+            // Arrange
+            string abierta = Clave("ed25519", "OpenSSH", "");
+            File.SetUnixFileMode(abierta, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            OpcionesNativeSsh opciones = new() { RutasIdentidad = [abierta] };
+            using FabricaConexionSsh fabrica = new(opciones, new VerificadorHostConocido([Path.Combine(_directorio, "known_hosts")]), new LoggerDe<FabricaConexionSsh>(_log));
+            _ = DestinoSsh.TryParse("ana@127.0.0.1:1", "x", out DestinoSsh destino);
+
+            // Act
+            Func<Task> conectar = () => fabrica.ConectarAsync(destino, CancellationToken.None);
+
+            // Assert
+            NativeSshException error = (await conectar.Should().ThrowAsync<NativeSshException>()).Which;
+            _ = error.IsAntesDeLaRed.Should().BeTrue("la clave se descarta por sus permisos antes de conectar: no se toca la red");
+            _ = error.Message.Should().Contain("No hay credenciales para ana@127.0.0.1:1").And.Contain(abierta).And.Contain("chmod");
         }
     }
 

@@ -6,12 +6,12 @@ native_ssh se distribuye con licencia MIT (ver [LICENSE](LICENSE)). El binario p
 
 | Componente | Versión | Licencia | Origen |
 |---|---|---|---|
-| SSH.NET (fork [jcarrillo-dev/SSH.NET](https://github.com/jcarrillo-dev/SSH.NET), rama `native-ssh-ws`, submódulo `externo/SSH.NET`) | 2026.0.0 + cambios propios | MIT | https://github.com/sshnet/SSH.NET |
+| SSH.NET (fork [jcarrillo-dev/SSH.NET](https://github.com/jcarrillo-dev/SSH.NET), rama `native-ssh-sec`, submódulo `externo/SSH.NET`) | `develop` de sshnet/SSH.NET en `b0d6c596` (2026.0.2-prerelease) + cambios propios | MIT | https://github.com/sshnet/SSH.NET |
 | BouncyCastle.Cryptography (por SSH.NET) | 2.7.0 | MIT | https://github.com/bcgit/bc-csharp |
 | ModelContextProtocol, ModelContextProtocol.Core y ModelContextProtocol.AspNetCore | 2.2.0 | Apache-2.0 | https://github.com/modelcontextprotocol/csharp-sdk |
 | Microsoft.Extensions.AI.Abstractions (por ModelContextProtocol) | 10.8.3 | MIT | https://github.com/dotnet/extensions |
 | JCarrillo.AOT.Core (del mismo autor que native_ssh) | 1.1.4 | MIT | https://github.com/jcarrillo-dev/JCarrillo.AOT.Core |
-| Runtime de .NET y de ASP.NET Core (Microsoft.NETCore.App y Microsoft.AspNetCore.App, packs de runtime) y el compilador Native AOT (Microsoft.DotNet.ILCompiler) | 10.0.x del SDK que compila (10.0.5 con el SDK 10.0.201) | MIT | https://github.com/dotnet/runtime, https://github.com/dotnet/aspnetcore |
+| Runtime de .NET y de ASP.NET Core (Microsoft.NETCore.App y Microsoft.AspNetCore.App, packs de runtime) y el compilador Native AOT (Microsoft.DotNet.ILCompiler) | 10.0.x del SDK que compila (10.0.16 con el SDK 10.0.405) | MIT | https://github.com/dotnet/runtime, https://github.com/dotnet/aspnetcore |
 
 El runtime de .NET incluye a su vez código de terceros, enumerado en su propio aviso: https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT (el mismo fichero va dentro del paquete NuGet `Microsoft.DotNet.ILCompiler`).
 
@@ -20,16 +20,16 @@ El runtime de .NET incluye a su vez código de terceros, enumerado en su propio 
 | Componente | Versión | Licencia |
 |---|---|---|
 | Microsoft.CodeAnalysis.BannedApiAnalyzers | 4.14.0 | MIT |
-| Microsoft.NET.ILLink.Tasks | 10.0.5 | MIT |
+| Microsoft.NET.ILLink.Tasks | 10.0.16 | MIT |
 | PolySharp (generador de código de SSH.NET para sus destinos antiguos) | 1.16.0 | MIT |
-| Nerdbank.GitVersioning (versión de SSH.NET) | 3.10.91 | MIT |
+| Nerdbank.GitVersioning (versión de SSH.NET) | 3.10.94 | MIT |
 | xunit | 2.9.3 | Apache-2.0 |
 | xunit.runner.visualstudio | 3.1.5 | Apache-2.0 |
 | FluentAssertions | 6.12.2 | Apache-2.0 |
 | Microsoft.NET.Test.Sdk | 17.14.1 | MIT |
 | BenchmarkDotNet | 0.15.8 | MIT |
 
-Los analizadores y paquetes de prueba propios del repositorio de SSH.NET (StyleCop.Analyzers, Meziantou.Analyzer, SonarAnalyzer.CSharp, MSTest, Moq, Testcontainers…) solo se usan al compilar o probar SSH.NET dentro de su propio repositorio.
+Lo que SSH.NET usa para compilarse y probarse (sus analizadores y sus paquetes de prueba) lo declara su propio repositorio, y no va en el binario.
 
 ## Textos de las licencias
 

@@ -14,7 +14,14 @@ namespace NativeSsh.Ssh
         Conocido,
         Desconocido,
         ClaveDistinta,
-        Revocado
+        Revocado,
+        // El servidor no ofrece ninguna clave de los tipos guardados para él (la que tiene no está guardada).
+        TipoNoGuardado,
+        // Sin nada guardado para él, el servidor solo ofrece claves de tipos que native_ssh no admite.
+        TipoNoAdmitido,
+        // La clave que presentó no se pudo comprobar (su firma no casa, o algo de la fase de la clave del host falló antes de
+        // compararla con known_hosts).
+        NoVerificable
     }
 
     // Comprueba la clave del servidor contra known_hosts (OpenSSH): patrones planos, comodines,
@@ -52,6 +59,7 @@ namespace NativeSsh.Ssh
         // leer no convierte la revocación en una excepción.
         public ResultadoHostEnum Verificar(string servidor, int puerto, string tipoClave, ReadOnlySpan<byte> clave)
         {
+            DepuracionInterna.Escribir($"servidor={servidor} puerto={puerto} tipoClave={tipoClave} clave={Convert.ToBase64String(clave)} rutas={string.Join(", ", Rutas)}");
             string nombre = NombreHost(servidor, puerto);
             bool hasMismoTipo = false;
             bool isConocido = false;
@@ -69,7 +77,10 @@ namespace NativeSsh.Ssh
                     {
                         ApuntarLineas(texto.AsSpan(0, longitud), ref lineas);
                         if (IsRevocadaAcumulando(texto, lineas.Span, nombre, tipoClave, clave, ref hasMismoTipo, ref isConocido))
+                        {
+                            DepuracionInterna.Escribir($"revocada en {ruta}");
                             return ResultadoHostEnum.Revocado;
+                        }
                     }
                     finally
                     {
@@ -82,12 +93,15 @@ namespace NativeSsh.Ssh
                 lineas.Dispose();
             }
 
-            return Resultado(hasMismoTipo, isConocido);
+            ResultadoHostEnum resultado = Resultado(hasMismoTipo, isConocido);
+            DepuracionInterna.Escribir($"resultado={resultado} hasMismoTipo={hasMismoTipo}");
+            return resultado;
         }
 
         // Necesita todos los ficheros (un @revoked de uno anula la clave de otro): uno que no se puede leer lanza.
         public HashSet<string> ObtenerTiposClave(string servidor, int puerto)
         {
+            DepuracionInterna.Escribir($"servidor={servidor} puerto={puerto} rutas={string.Join(", ", Rutas)}");
             string nombre = NombreHost(servidor, puerto);
             // Las claves de cada línea son arrays propios (TryDecodificar): las listas rentadas solo guardan referencias, que se
             // limpian al devolverlas. Un 'using' no se puede pasar por ref: se devuelven en el finally.
@@ -192,7 +206,11 @@ namespace NativeSsh.Ssh
             {
                 ResultadoClaveEnum resultado = CompararClave(campos.Base64, clave);
                 if (resultado == ResultadoClaveEnum.Invalida)
+                {
+                    // Flujo normal, como ssh: una línea del host con la clave mal codificada no cuenta (ni acepta ni revoca).
+                    DepuracionInterna.Escribir($"línea de {nombre} con la clave mal codificada (tipo {campos.Tipo}): {campos.Base64}");
                     continue;
+                }
 
                 bool isMismaClave = resultado == ResultadoClaveEnum.Igual;
                 if (campos.IsRevocada)
@@ -220,7 +238,11 @@ namespace NativeSsh.Ssh
                 .Select<Partir, Campos>(ref partir))
             {
                 if (!TryDecodificar(campos.Base64, out byte[] claveLinea))
+                {
+                    // Flujo normal, como ssh: una línea del host con la clave mal codificada no cuenta (ni acepta ni revoca).
+                    DepuracionInterna.Escribir($"línea de {nombre} con la clave mal codificada (tipo {campos.Tipo}): {campos.Base64}");
                     continue;
+                }
 
                 if (campos.IsRevocada)
                     revocadas.Add(claveLinea);
@@ -435,8 +457,10 @@ namespace NativeSsh.Ssh
 
                 return texto;
             }
-            catch
+            catch (Exception ex)
             {
+                // Se devuelve el búfer y se relanza: quien llama ve el fallo de lectura (o DemasiadoGrande).
+                DepuracionInterna.Escribir($"no se pudo leer {ruta} tras {longitud} caracteres: {ex.GetType().Name}: {ex.Message}");
                 ArrayPool<char>.Shared.Return(texto);
                 throw;
             }

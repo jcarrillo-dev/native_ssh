@@ -49,29 +49,36 @@ namespace NativeSsh.Comun
         public static DestinoSsh Resuelto(string usuario, string servidor, int puerto, string[]? identidades, string? alias) =>
             new(usuario, servidor, puerto) { Identidades = identidades, Alias = alias, IsLeidoConConfiguracion = true };
 
+        // El texto de un destino como lo lee TryParse: sin los blancos de alrededor (char.IsWhiteSpace). El filtro de las llegadas
+        // ordena las llamadas por el texto de su destino con esta misma normalización (LlegadasPeticiones): "x " y "x" son la
+        // misma sesión y el mismo texto.
+        public static ReadOnlySpan<char> SinBlancosAlrededor(ReadOnlySpan<char> texto) => texto.Trim();
+
+        // ¿Dos textos de destino son el mismo, normalizados como los lee TryParse? null no es el mismo que nada.
+        public static bool IsMismoTexto(string? uno, string? otro) =>
+            uno is not null && otro is not null && SinBlancosAlrededor(uno).SequenceEqual(SinBlancosAlrededor(otro));
+
         public static bool TryParse(ReadOnlySpan<char> entrada, string usuarioPorDefecto, out DestinoSsh destino) =>
             TryParse(entrada, usuarioPorDefecto, out destino, out _, out _);
 
         // isUsuarioExplicito / isPuertoExplicito: la entrada los lleva (si no, son los por defecto); con la configuración de
         // ssh, lo explícito manda sobre ella, como en ssh.
-        public static bool TryParse(ReadOnlySpan<char> entrada, string usuarioPorDefecto, out DestinoSsh destino, out bool isUsuarioExplicito, out bool isPuertoExplicito)
+        public static bool TryParse(ReadOnlySpan<char> entrada, string usuarioPorDefecto, out DestinoSsh destino, out bool isUsuarioExplicito, out bool isPuertoExplicito) =>
+            TryParse(entrada, usuarioPorDefecto, out destino, out isUsuarioExplicito, out isPuertoExplicito, out _);
+
+        // isUsuarioConTrozoVacio: el texto no vale (también) porque su usuario tiene un trozo vacío entre '@' (TryPartirUsuario);
+        // el error lo dice solo entonces. Se mira siempre, aunque el texto falle además por otra cosa.
+        public static bool TryParse(ReadOnlySpan<char> entrada, string usuarioPorDefecto, out DestinoSsh destino, out bool isUsuarioExplicito, out bool isPuertoExplicito, out bool isUsuarioConTrozoVacio)
         {
             destino = default;
-            isUsuarioExplicito = false;
             isPuertoExplicito = false;
-            ReadOnlySpan<char> resto = entrada.Trim();
-            if (resto.IsEmpty || resto.ContainsAny(' ', '\t'))
+            ReadOnlySpan<char> resto = SinBlancosAlrededor(entrada);
+            bool isUsuarioEntendido = TryPartirUsuario(resto, out ReadOnlySpan<char> escrito, out ReadOnlySpan<char> trasUsuario, out isUsuarioExplicito, out isUsuarioConTrozoVacio);
+            if (resto.IsEmpty || resto.ContainsAny(' ', '\t') || !isUsuarioEntendido)
                 return false;
 
-            ReadOnlySpan<char> usuario = usuarioPorDefecto;
-            int indiceArroba = resto.IndexOf('@');
-            if (indiceArroba >= 0)
-            {
-                usuario = resto[..indiceArroba];
-                resto = resto[(indiceArroba + 1)..];
-                isUsuarioExplicito = true;
-            }
-
+            resto = trasUsuario;
+            ReadOnlySpan<char> usuario = isUsuarioExplicito ? escrito : usuarioPorDefecto;
             if (usuario.IsEmpty || resto.IsEmpty)
                 return false;
 
@@ -111,6 +118,24 @@ namespace NativeSsh.Comun
 
             destino = new DestinoSsh(usuario.ToString(), servidor.ToString(), puerto);
             return true;
+        }
+
+        // Como ssh, el usuario llega hasta la ÚLTIMA '@': un usuario puede llevarla (una cuenta de dominio,
+        // 'ana@corp.example@servidor'), un servidor no. Antes se partía en la primera: otro usuario y un servidor que no existe.
+        // Un usuario con un trozo vacío entre '@' (vacío, o que empieza o acaba por '@', o que lleva '@@': 'usuario@@servidor',
+        // '@root@servidor') no es ninguno que pueda existir, y el texto no se entiende. La misma regla para el destino escrito
+        // (TryParse) y para la entrada de solo lectura (DestinosSoloLectura): una entrada así no arranca, en lugar de proteger a
+        // un usuario que no existe y dejar escribible el servidor. false si lleva un usuario así; sin '@', true con isConUsuario
+        // false y todo el texto en 'resto'. isTrozoVacioEntreArrobas: el usuario empieza o acaba por '@' o lleva '@@', la regla
+        // que dicen los errores de un destino o de una entrada (solo entonces); un usuario vacío ('@servidor') no la incumple.
+        internal static bool TryPartirUsuario(ReadOnlySpan<char> texto, out ReadOnlySpan<char> usuario, out ReadOnlySpan<char> resto, out bool isConUsuario, out bool isTrozoVacioEntreArrobas)
+        {
+            int arroba = texto.LastIndexOf('@');
+            isConUsuario = arroba >= 0;
+            usuario = isConUsuario ? texto[..arroba] : default;
+            resto = isConUsuario ? texto[(arroba + 1)..] : texto;
+            isTrozoVacioEntreArrobas = !usuario.IsEmpty && (usuario[0] == '@' || usuario[^1] == '@' || usuario.Contains("@@", StringComparison.Ordinal));
+            return !isConUsuario || (!usuario.IsEmpty && !isTrozoVacioEntreArrobas);
         }
 
         private static bool TryParsePuerto(ReadOnlySpan<char> texto, out int puerto) =>

@@ -1,6 +1,6 @@
 using FluentAssertions;
 using NativeSsh.Buffers;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
 
 namespace NativeSsh.Test.Buffers
 {
@@ -28,7 +28,7 @@ namespace NativeSsh.Test.Buffers
             LecturaSalida lectura = buffer.Leer(0, destino);
 
             // Assert
-            _ = lectura.Should().Be(new LecturaSalida(0, 40_000, 40_000, false));
+            _ = lectura.Should().Be(new LecturaSalida(0, 40_000, 40_000, false) { FinSinSaltos = 40_000 });
             _ = destino.AsSpan(0, 40_000).SequenceEqual(datos).Should().BeTrue();
             _ = buffer.Longitud.Should().Be(40_000);
         }
@@ -46,7 +46,7 @@ namespace NativeSsh.Test.Buffers
             LecturaSalida lectura = buffer.Leer(20_000, destino);
 
             // Assert
-            _ = lectura.Should().Be(new LecturaSalida(20_000, 100, 40_000, false));
+            _ = lectura.Should().Be(new LecturaSalida(20_000, 100, 40_000, false) { FinSinSaltos = 40_000 });
             _ = destino.AsSpan().SequenceEqual(datos.AsSpan(20_000, 100)).Should().BeTrue();
         }
 
@@ -61,7 +61,7 @@ namespace NativeSsh.Test.Buffers
             LecturaSalida lectura = buffer.Leer(5_000, new byte[10]);
 
             // Assert
-            _ = lectura.Should().Be(new LecturaSalida(1_000, 0, 1_000, false));
+            _ = lectura.Should().Be(new LecturaSalida(1_000, 0, 1_000, false) { FinSinSaltos = 1_000 });
         }
 
         [Fact]
@@ -98,7 +98,32 @@ namespace NativeSsh.Test.Buffers
             LecturaSalida lectura = buffer.Leer(0, new byte[2_000]);
 
             // Assert
-            _ = lectura.Should().Be(new LecturaSalida(1_000, 0, 1_000, true));
+            _ = lectura.Should().Be(new LecturaSalida(1_000, 0, 1_000, true) { FinSinSaltos = 1_000, InicioRetenido = 1_000, IsLiberada = true });
+        }
+
+        // Una salida liberada lo dice al leerla, también sin nada escrito y si antes ya había pasado de su tope; la que solo pasó del
+        // tope, no.
+        [Theory]
+        [InlineData(0, true)]
+        [InlineData(1_000, true)]
+        [InlineData(100_000, true)]
+        [InlineData(0, false)]
+        [InlineData(1_000, false)]
+        [InlineData(100_000, false)]
+        public void Leer_DiceSiLaSalidaYaSeLibero(int bytes, bool isLiberada)
+        {
+            // Arrange
+            BufferSalida buffer = new(BufferSalida.TamanoSegmento * 2, TimeProvider.System);
+            buffer.Escribir(Bytes(bytes));
+            if (isLiberada)
+                buffer.Liberar();
+
+            // Act
+            LecturaSalida lectura = buffer.Leer(0, new byte[16]);
+
+            // Assert
+            _ = lectura.IsLiberada.Should().Be(isLiberada);
+            _ = lectura.HasDatosDescartados.Should().Be(isLiberada ? bytes > 0 : bytes > BufferSalida.TamanoSegmento * 2);
         }
 
         [Fact]

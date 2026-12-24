@@ -1,0 +1,3 @@
+# Los fuentes salen con LF en cualquier sistema. Git para Windows los sacaría en CRLF, y entonces lo que compila GitHub en
+# Windows no sería lo que se ha probado: los literales de varias líneas llevan los saltos de su fuente.
+* text=auto eol=lf

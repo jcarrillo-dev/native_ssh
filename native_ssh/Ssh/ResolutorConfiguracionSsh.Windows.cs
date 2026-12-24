@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using JCarrillo.AOT.Core.Colecciones.Pooled.Ref;
 using Microsoft.Win32.SafeHandles;
+using NativeSsh.Comun;
 
 namespace NativeSsh.Ssh
 {
@@ -39,9 +41,57 @@ namespace NativeSsh.Ssh
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Sin el registro, el error lleva solo lo que ssh escribió en su salida de errores.
+                // Flujo normal: sin el registro, el error lleva solo lo que ssh escribió en su salida de errores.
+                DepuracionInterna.Escribir($"no se pudo leer el registro de ssh -G {registro}: {ex.GetType().Name}: {ex.Message}");
             }
         }
+
+        // Los de OpenSSH para Windows. El ssh de Git for Windows lee el mismo del usuario y, como archivo del sistema, el de la carpeta de
+        // Git, que no se mira.
+        static partial void ArchivosPorDefectoDelSistema(ref string[] archivos) => archivos =
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "config"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ssh", "ssh_config")
+        ];
+
+        // Se abre, como hará ssh: la ACL o un programa que lo tiene abierto sin compartirlo.
+        static partial void MotivoIlegibleDelSistema(string archivo, ref string? motivo)
+        {
+            try
+            {
+                if (Directory.Exists(archivo))
+                    motivo = "es un directorio";
+                else
+                    File.OpenHandle(archivo, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete).Dispose();
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Flujo normal: no hay ese archivo, salvo que él o su carpeta sean un enlace a algo que no está.
+                motivo = IsEnlaceRoto(new FileInfo(archivo)) ? "es un enlace roto"
+                    : new FileInfo(archivo).Directory is { } carpeta && IsEnlaceRoto(carpeta) ? "está en un directorio que es un enlace roto"
+                    : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                motivo = $"no se puede leer ({ex.Message})";
+            }
+        }
+
+        // Las del archivo abierto, para que sean las de aquel al que lleva un enlace. Si no se puede abrir, su error: también cambia.
+        static partial void VersionDelSistema(string archivo, ref string version)
+        {
+            try
+            {
+                using SafeFileHandle abierto = File.OpenHandle(archivo, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                version = string.Create(CultureInfo.InvariantCulture, $"{File.GetCreationTimeUtc(abierto).Ticks} {File.GetLastWriteTimeUtc(abierto).Ticks} {RandomAccess.GetLength(abierto)}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                version = ex.GetType().Name;
+            }
+        }
+
+        private static bool IsEnlaceRoto(FileSystemInfo enlace) => enlace.LinkTarget is not null && enlace.ResolveLinkTarget(returnFinalTarget: true) is not { Exists: true };
 
         // CreateProcess, con un nombre sin ruta, busca el programa en el directorio de native_ssh y en el directorio actual
         // antes que en PATH: un ssh.exe en la carpeta desde la que se lanza native_ssh (la del proyecto que abre el cliente
@@ -123,7 +173,8 @@ namespace NativeSsh.Ssh
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Queda en la carpeta temporal del usuario.
+                // Flujo normal: queda en la carpeta temporal del usuario (solo lleva los mensajes de ssh -G).
+                DepuracionInterna.Escribir($"no se pudo borrar el registro de ssh -G {registro}: {ex.GetType().Name}: {ex.Message}");
             }
         }
     }

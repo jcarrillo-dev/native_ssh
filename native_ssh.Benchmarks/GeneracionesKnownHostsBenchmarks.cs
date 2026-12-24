@@ -14,7 +14,8 @@ namespace NativeSsh.Benchmarks
     // - Antes_Iterador: el código de 7ffba5c (las líneas se leen a demanda con un iterador y mueren una a una).
     // - ListaRentada: el código de d64a784 (las líneas de cada fichero como string en una lista rentada; el antes inmediato).
     // - Bucle: el código de 4809fd5 (el fichero en un búfer rentado, líneas y campos como spans, con un bucle a mano).
-    // - Producto: VerificadorHostConocido (lo mismo con el recorrido en ValueLINQ Delay, los Where primero).
+    // - Delay3013a09: el código de 3013a09 (el recorrido en ValueLINQ Delay, los Where primero; la referencia de C1-quater).
+    // - Producto: VerificadorHostConocido de la rama.
     public class GeneracionesKnownHostsBenchmarks
     {
         private const int Lineas = 200;
@@ -27,6 +28,7 @@ namespace NativeSsh.Benchmarks
         private VerificadorHostConocidoAntes _antes = null!;
         private VerificadorHostConocidoListaRentada _listaRentada = null!;
         private VerificadorHostConocidoBucle _bucle = null!;
+        private VerificadorHostConocidoDelay3013a09 _delay3013a09 = null!;
         private byte[] _clave = [];
 
         [Params(false, true)]
@@ -47,9 +49,10 @@ namespace NativeSsh.Benchmarks
             _antes = new VerificadorHostConocidoAntes([ruta]);
             _listaRentada = new VerificadorHostConocidoListaRentada([ruta]);
             _bucle = new VerificadorHostConocidoBucle([ruta]);
+            _delay3013a09 = new VerificadorHostConocidoDelay3013a09([ruta]);
             bool isTodasConocen = Antes_Iterador() == ResultadoHostEnum.Conocido && ListaRentada() == ResultadoHostEnum.Conocido
-                && Producto() == ResultadoHostEnum.Conocido && Bucle() == ResultadoHostEnum.Conocido
-                && TiposClave_Antes_Iterador() == 1 && TiposClave_ListaRentada() == 1 && TiposClave_Producto() == 1 && TiposClave_Bucle() == 1;
+                && Producto() == ResultadoHostEnum.Conocido && Bucle() == ResultadoHostEnum.Conocido && Delay3013a09() == ResultadoHostEnum.Conocido
+                && TiposClave_Antes_Iterador() == 1 && TiposClave_ListaRentada() == 1 && TiposClave_Producto() == 1 && TiposClave_Bucle() == 1 && TiposClave_Delay3013a09() == 1;
             if (!isTodasConocen)
                 throw new InvalidOperationException("El escenario no reconoce la clave conocida.");
         }
@@ -67,6 +70,9 @@ namespace NativeSsh.Benchmarks
         public ResultadoHostEnum Bucle() => _bucle.Verificar(Servidor, Puerto, Tipo, _clave);
 
         [Benchmark]
+        public ResultadoHostEnum Delay3013a09() => _delay3013a09.Verificar(Servidor, Puerto, Tipo, _clave);
+
+        [Benchmark]
         public int TiposClave_Antes_Iterador() => _antes.ObtenerTiposClave(Servidor, Puerto).Count;
 
         [Benchmark]
@@ -77,6 +83,9 @@ namespace NativeSsh.Benchmarks
 
         [Benchmark]
         public int TiposClave_Bucle() => _bucle.ObtenerTiposClave(Servidor, Puerto).Count;
+
+        [Benchmark]
+        public int TiposClave_Delay3013a09() => _delay3013a09.ObtenerTiposClave(Servidor, Puerto).Count;
 
         [GlobalCleanup]
         public void Limpiar()

@@ -1,0 +1,24 @@
+# Servidor de pruebas de native_ssh con sudo real: UBI 9 (Universal Base Image), la imagen oficial de Red Hat construida
+# con los paquetes de RHEL 9, con sus repositorios públicos (sin registro ni credenciales de Red Hat). Bash como
+# /bin/sh; grep, findutils y util-linux de serie. El paquete coreutils en lugar del coreutils-single que trae la imagen
+# (con coreutils-single cada programa corre como '/usr/bin/coreutils --coreutils-prog-shebang=sleep /usr/bin/sleep …' y
+# las pruebas que buscan un proceso por su línea de órdenes no lo ven). sudo con la configuración de serie de la
+# distribución (la regla '%wheel ALL=(ALL) ALL' de /etc/sudoers, sin NOPASSWD, secure_path=/sbin:/bin:/usr/sbin:/usr/bin
+# y sin 'Defaults use_pty') y un usuario con contraseña del grupo 'wheel'; sshd con autenticación solo por clave. attr
+# (getfattr/setfattr), libcap (getcap/setcap), procps-ng (ps/pgrep) y acl (setfacl/getfacl): para preparar y comprobar
+# atributos extendidos, capacidades, procesos y ACL. python3 viene en la imagen base (lo usa dnf); perl no, y no se
+# instala (native_ssh no lo necesita).
+# Lo construye y arranca pruebas/contenedor-sudo.sh (podman rootless); las claves se montan en /etc/ns.
+FROM registry.access.redhat.com/ubi9/ubi
+
+RUN dnf install -y --setopt=install_weak_deps=False --allowerasing coreutils openssh-server sudo attr libcap procps-ng acl \
+    && dnf clean all
+
+ARG CONTRASENA=contrasena-de-prueba
+RUN useradd --create-home --shell /bin/bash --groups wheel prueba \
+    && printf 'prueba:%s\n' "$CONTRASENA" | chpasswd
+
+COPY sshd_config /etc/ns-sshd_config
+
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ns-sshd_config"]

@@ -1,0 +1,19 @@
+# Servidor de pruebas de native_ssh con bash 4.4 (Rocky Linux 8, la familia RHEL 8: bash 4.4.20): para medir el protocolo
+# del shell en bash 4.4 (la más antigua es la de Containerfile.centos7, 4.2). Como Containerfile.centos: sudo con la configuración de serie
+# (la regla '%wheel ALL=(ALL) ALL', sin NOPASSWD), un usuario con contraseña del grupo 'wheel' y sshd con autenticación solo
+# por clave; attr, libcap, procps-ng y acl para preparar y comprobar atributos, capacidades, procesos y ACL. findutils no viene
+# en la imagen base (sí en toda instalación de Rocky 8): sin find, ssh_find y ssh_list_dir fallaban por la imagen, no por bash.
+# Lo construye y arranca pruebas/contenedor-sudo.sh (podman rootless); las claves se montan en /etc/ns.
+FROM docker.io/rockylinux/rockylinux:8
+
+RUN dnf install -y --setopt=install_weak_deps=False openssh-server sudo attr libcap procps-ng acl util-linux findutils \
+    && dnf clean all
+
+ARG CONTRASENA=contrasena-de-prueba
+RUN useradd --create-home --shell /bin/bash --groups wheel prueba \
+    && printf 'prueba:%s\n' "$CONTRASENA" | chpasswd
+
+COPY sshd_config /etc/ns-sshd_config
+
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ns-sshd_config"]

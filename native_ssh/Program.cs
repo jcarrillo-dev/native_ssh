@@ -1,5 +1,17 @@
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using ModelContextProtocol.Protocol;
 using NativeSsh;
+using NativeSsh.Buffers;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
+using NativeSsh.Seguridad;
+using NativeSsh.Sistema;
+using NativeSsh.Transporte;
+
+// En Linux, antes que nada más (también en --resolver-interno y --version): proceso no volcable (PR_SET_DUMPABLE = 0). Si
+// el sistema no lo deja, o con el interruptor de las pruebas, solo el servidor lo dice, en su salida de errores (abajo): el
+// hijo de resolución y --version no escriben en ella.
+string? avisoVolcados = ProteccionMemoria.DesactivarVolcados();
 
 // El modo interno de la resolución en un proceso aparte (en Linux: ResolutorEnProceso), antes que nada más.
 if (ResolucionPorFamilia.TryEjecutarModoInterno(args, out int codigoInterno))
@@ -14,9 +26,12 @@ if (OpcionesArranque.IsPeticionVersion(args))
 
 Arranque.PrepararSalidaDeErrores();
 
+if (avisoVolcados is not null)
+    Arranque.EscribirError(avisoVolcados);
+
 if (!OpcionesArranque.TryParsear(args, Environment.GetEnvironmentVariable("NATIVE_SSH_PUERTO_HTTP"), out OpcionesArranque arranque, out string? error))
 {
-    Console.Error.WriteLine(error);
+    Arranque.EscribirError(error);
     return 2;
 }
 
@@ -24,7 +39,13 @@ if (!OpcionesArranque.TryParsear(args, Environment.GetEnvironmentVariable("NATIV
 // sin el volcado de pila de la excepción que lanzaría OpcionesNativeSsh.DesdeEntorno al registrar los servicios.
 if (!DestinosSoloLectura.TryParsear(Environment.GetEnvironmentVariable(DestinosSoloLectura.Variable), out _, out string? errorSoloLectura))
 {
-    Console.Error.WriteLine(errorSoloLectura);
+    Arranque.EscribirError(errorSoloLectura);
+    return 2;
+}
+
+if (!DestinosSoloLectura.TryParsearActivo(Environment.GetEnvironmentVariable(DestinosSoloLectura.VariableActivo), out _, out string? errorActivo))
+{
+    Arranque.EscribirError(errorActivo);
     return 2;
 }
 
@@ -33,8 +54,20 @@ if (!arranque.IsHttp)
     // stdout es el canal MCP: nada más puede escribir en él. Los logs van a stderr.
     HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
     Arranque.ConfigurarLogs(builder.Logging);
-    _ = Arranque.RegistrarServicios(builder.Services).WithStdioServerTransport();
-    await builder.Build().RunAsync();
+    // El transporte stdio es propio (TransporteStdio): lee bytes, sin un string por línea (los secretos de ssh_input no dejan
+    // copias), y anota el orden en que llegan las llamadas antes de que el SDK las reparta en tareas sin orden (p. ej.,
+    // ssh_set_cwd y una lectura relativa del mismo turno). WithStdioServerTransport registra lo que el SDK necesita para una
+    // sola sesión, y su transporte se sustituye por el propio antes de crearse. La salida, stdout sin búfer: el transporte
+    // escribe cada mensaje entero, con su salto, en una escritura. Con la vida del host, el transporte se cierra al pararse el
+    // servidor (SIGTERM) y, tras cerrarse stdin, lo para cuando se agota su tope (TransporteStdio.TopeCierre).
+    LlegadasPeticiones llegadas = new(TimeProvider.System);
+    _ = Arranque.RegistrarServicios(builder.Services, llegadas).WithStdioServerTransport();
+    _ = builder.Services.Replace(ServiceDescriptor.Singleton<ITransport>(servicios => new TransporteStdio(Console.OpenStandardInput(), Console.OpenStandardOutput(), llegadas, servicios.GetService<ILoggerFactory>(), servicios.GetRequiredService<SecretosEntrantes>(), servicios.GetRequiredService<ContenidosEntrantes>(), servicios.GetRequiredService<IHostApplicationLifetime>())));
+    IHost host = builder.Build();
+    PoolFijado.Registro = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("NativeSsh.Buffers.PoolFijado");
+    TareasAbandonadas.Registro = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("NativeSsh.Comun.TareasAbandonadas");
+    Arranque.CerrarSesionesAlPararse(host.Services);
+    await host.RunAsync();
     return 0;
 }
 
@@ -47,25 +80,35 @@ if (!OperatingSystem.IsWindows() && !TokenHttp.TryCargar(Environment.GetEnvironm
 
 if (token is null)
 {
-    Console.Error.WriteLine(errorToken);
+    Arranque.EscribirError(errorToken);
     return 2;
 }
 
 TokenHttp tokenHttp = token;
 
 // Todos los clientes HTTP comparten el mismo GestorSesiones: mismas sesiones SSH y mismo cupo de ufw.
-WebApplicationBuilder web = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+WebApplicationBuilder web = Arranque.CrearConstructorHttp();
 Arranque.ConfigurarLogs(web.Logging);
+// La entrada de cada conexión se pone a cero en cuanto Kestrel la consume (EntradaConexionBorrable).
 web.WebHost.ConfigureKestrel(kestrel =>
 {
+    // El cuerpo más grande que se admite, el mismo que una línea de stdio (64 MiB, TransporteStdio.MaxBytesLinea): un
+    // ssh_write_file con un contenido grande (ContenidosEntrantes). El de Kestrel por defecto es 30 MB.
+    kestrel.Limits.MaxRequestBodySize = TransporteStdio.MaxBytesLinea;
     if (arranque.Modo == ModoTransporteEnum.HttpTodasLasInterfaces)
-        kestrel.ListenAnyIP(arranque.Puerto);
+        kestrel.ListenAnyIP(arranque.Puerto, ConEntradaBorrable);
     else
-        kestrel.ListenLocalhost(arranque.Puerto);
+        kestrel.ListenLocalhost(arranque.Puerto, ConEntradaBorrable);
 });
-_ = Arranque.RegistrarServicios(web.Services).WithHttpTransport();
+_ = Arranque.ConTransporteHttp(Arranque.RegistrarServicios(web.Services));
+FabricaPoolMemoriaBorrable.Envolver(web.Services);
 
 WebApplication app = web.Build();
+PoolFijado.Registro = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("NativeSsh.Buffers.PoolFijado");
+TareasAbandonadas.Registro = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("NativeSsh.Comun.TareasAbandonadas");
+Arranque.CerrarSesionesAlPararse(app.Services);
+ContenidosEntrantes contenidos = app.Services.GetRequiredService<ContenidosEntrantes>();
+contenidos.FijarLogger(app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("NativeSsh.Transporte"));
 if (arranque.Modo == ModoTransporteEnum.HttpLoopback)
     _ = app.Use(async (context, next) =>
     {
@@ -108,6 +151,11 @@ _ = app.Use(async (context, next) =>
     await next().ConfigureAwait(false);
 });
 
+// Todos los POST, con el token ya comprobado: el cuerpo se lee a un array propio que se pone a cero (y los bloques de Kestrel,
+// al copiarlos), y un mensaje con un nombre repetido se rechaza antes de llegar al SDK (FiltroEntradaHttp). Sin mirar la ruta
+// a propósito: MapMcp la enruta sin distinguir mayúsculas y con barra final, y comparar el texto dejó pasar POST /MCP.
+_ = app.Use((context, next) => FiltroEntradaHttp.ProcesarAsync(context, next, contenidos));
+
 _ = app.MapMcp("/mcp");
 
 try
@@ -123,9 +171,21 @@ try
 }
 catch (IOException ex)
 {
-    Console.Error.WriteLine($"Error al iniciar el servidor HTTP en el puerto {arranque.Puerto}: {ex.Message}");
+    // Se dice en stderr y se sale con 1.
+    DepuracionInterna.Escribir($"no se pudo iniciar el servidor HTTP en el puerto {arranque.Puerto}: {ex.GetType().Name}: {ex.Message}");
+    Arranque.EscribirError($"Error al iniciar el servidor HTTP en el puerto {arranque.Puerto}: {ex.Message}");
     return 1;
 }
+finally
+{
+    // Como host.RunAsync por stdio: la aplicación se libera al salir, y con ella el gestor de sesiones (que espera a que termine
+    // el cierre de las sesiones, lanzado al pararse) y las claves abiertas, que se ponen a cero. Antes WaitForShutdownAsync paraba
+    // el host sin liberarlo, y con SIGTERM no se cerraba ninguna sesión ni se borraba su guardarSalida.
+    await app.DisposeAsync();
+}
+
+static void ConEntradaBorrable(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions escucha) =>
+    _ = escucha.Use(siguiente => conexion => EntradaConexionBorrable.ConEntradaBorrableAsync(conexion, siguiente));
 
 static bool EsHostLoopbackValido(string? host) =>
     host is not null && (

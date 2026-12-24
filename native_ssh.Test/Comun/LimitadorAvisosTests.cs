@@ -1,7 +1,7 @@
 using System.Linq;
 using FluentAssertions;
 using NativeSsh.Comun;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
 
 namespace NativeSsh.Test.Comun
 {

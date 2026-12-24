@@ -61,9 +61,9 @@ namespace NativeSsh.Protocolo
             where T : allows ref struct
             where TEnumerator : IValueLINQEnumerator<T>, allows ref struct
         {
-            bool has = enumerator.MoveNext();
+            bool hasElemento = enumerator.MoveNext();
             enumerator.Dispose();
-            return has;
+            return hasElemento;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -73,9 +73,9 @@ namespace NativeSsh.Protocolo
             where TEnumerator : IValueLINQEnumerator<T>, allows ref struct
         {
             TEnumerator enumerator = query.GetEnumerator();
-            bool has = enumerator.MoveNext();
+            bool hasElemento = enumerator.MoveNext();
             enumerator.Dispose();
-            return has;
+            return hasElemento;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

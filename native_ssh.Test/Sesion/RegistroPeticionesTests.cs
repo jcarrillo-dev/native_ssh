@@ -1,11 +1,12 @@
 using FluentAssertions;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Sesion;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
 
 namespace NativeSsh.Test.Sesion
 {
-    public class RegistroPeticionesTests
+    public partial class RegistroPeticionesTests
     {
         private readonly RelojFalso _reloj = new();
 

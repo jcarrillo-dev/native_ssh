@@ -3,6 +3,7 @@ using System.Linq;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Sesion;
 using NativeSsh.Test.Sesion.Falsos;
 
@@ -153,6 +154,7 @@ namespace NativeSsh.Test.Sesion
             _ = FluentActions.Invoking(() => gestor.Ejecutar("servidor", "b", TimeSpan.FromSeconds(10))).Should().Throw<ObjectDisposedException>();
         }
 
+        [Trait("Categoria", "Tiempos")]
         [Fact]
         public async Task Concurrencia_32HilosDestinosEquivalentes_UnaSolaSesionYConexion()
         {
@@ -178,6 +180,7 @@ namespace NativeSsh.Test.Sesion
             _ = fabrica.Conexiones.Should().Be(1);
         }
 
+        [Trait("Categoria", "Tiempos")]
         [Fact]
         public async Task Concurrencia_HilosQueSalenALaVezConComandosYCanalesExec_UnaSolaSesionYUnaSolaConexion()
         {

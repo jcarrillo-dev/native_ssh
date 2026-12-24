@@ -1,0 +1,20 @@
+# Servidor de pruebas de native_ssh con bash 5.0 (Ubuntu 20.04: bash 5.0.17): para medir el protocolo del shell en bash
+# 5.0. Como Containerfile.debian: sudo con la configuración de serie de la distribución (la regla '%sudo ALL=(ALL:ALL) ALL',
+# sin NOPASSWD), un usuario con contraseña del grupo 'sudo' y sshd con autenticación solo por clave; attr, libcap2-bin,
+# procps y acl para preparar y comprobar atributos, capacidades, procesos y ACL.
+# Lo construye y arranca pruebas/contenedor-sudo.sh (podman rootless); las claves se montan en /etc/ns.
+FROM docker.io/library/ubuntu:20.04
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server sudo attr libcap2-bin procps acl \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /run/sshd
+
+ARG CONTRASENA=contrasena-de-prueba
+RUN useradd --create-home --shell /bin/bash --groups sudo prueba \
+    && printf 'prueba:%s\n' "$CONTRASENA" | chpasswd
+
+COPY sshd_config /etc/ns-sshd_config
+
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ns-sshd_config"]

@@ -7,6 +7,11 @@
     <AssemblyName>NativeSsh</AssemblyName>
 
     <PublishAot>true</PublishAot>
+    <!-- Versión exacta y hash de cada paquete en packages.lock.json (ver docs/compilacion.md, «Compilar y publicar») -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Los RID de las Releases, fijos: con PublishAot el SDK añade a la restauración el del sistema que compila, y el
+         packages.lock.json saldría distinto en Linux y en Windows (y la restauración con locked-mode fallaría en el otro) -->
+    <RuntimeIdentifiers>linux-x64;win-x64</RuntimeIdentifiers>
     <IsTrimmable>true</IsTrimmable>
     <TrimMode>full</TrimMode>
     <IsAotCompatible>true</IsAotCompatible>
@@ -26,18 +31,86 @@
     <!-- El SDK Web solo se usa por Kestrel: sin activos estáticos ni XML junto al ejecutable -->
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <PublishDocumentationFile>false</PublishDocumentationFile>
+
+    <!-- Sin EventSource: con PublishAot el SDK Web lo activa, y entonces el binario enlaza EventPipe con el servidor de
+         diagnóstico de .NET, que escucha en $TMPDIR/dotnet-diagnostic-<pid>-…-socket: por él, cualquier proceso del mismo
+         usuario pedía el entorno del proceso (con NATIVE_SSH_PASSWORD) sin pasar por /proc, y PR_SET_DUMPABLE no lo cierra
+         (ProteccionMemoria). native_ssh no usa EventSource; se pierde adjuntarle dotnet-trace, dotnet-counters o
+         dotnet-dump. -->
+    <EventSourceSupport>false</EventSourceSupport>
   </PropertyGroup>
+
+  <!-- Traza interna (DepuracionInterna, '[DEBUG-INTERNAL]'): por defecto en Debug y nunca en otra configuración. Con
+       -p:NativeSshTrazaInterna=false se quita también en Debug (pruebas de concurrencia o de tiempos). En Release es un error
+       pedirla: el binario publicado nunca la lleva. -->
+  <PropertyGroup>
+    <NativeSshTrazaInterna Condition="'$(NativeSshTrazaInterna)' == '' and '$(Configuration)' == 'Debug'">true</NativeSshTrazaInterna>
+    <NativeSshTrazaInterna Condition="'$(NativeSshTrazaInterna)' == ''">false</NativeSshTrazaInterna>
+    <DefineConstants Condition="'$(NativeSshTrazaInterna)' == 'true'">$(DefineConstants);DEBUG_INTERNAL_LOG</DefineConstants>
+  </PropertyGroup>
+
+  <Target Name="NativeSshTrazaInternaNuncaEnRelease" BeforeTargets="BeforeBuild">
+    <Error Condition="'$(Configuration)' == 'Release' and '$(NativeSshTrazaInterna)' == 'true'" Text="La traza interna (NativeSshTrazaInterna=true, DEBUG_INTERNAL_LOG) no se compila en Release: el binario publicado nunca la lleva." />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="JCarrillo.AOT.Core" Version="1.1.4" />
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
+    <!-- SourceLink fijado: el que trae el SDK cambia con él, y el de la banda 10.0.2xx (también el del SDK 10.0.201) está
+         afectado por GHSA-23fw-v26w-5fgq (CVE-2026-62900), sin parche en esa banda -->
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.401" PrivateAssets="all" />
   </ItemGroup>
 
+  <!-- Con el paquete referenciado, SourceLink avisa si el clon no tiene remoto o el submódulo apunta a una ruta local (un
+       worktree de desarrollo); el del SDK calla en ese caso. Esos dos avisos dependen solo de si NuGet definió estas
+       propiedades: fuera de un build de CI o reproducible se vacían y SourceLink se comporta como el del SDK. En CI y con
+       NativeSshCompilacionReproducible siguen avisando, porque allí un remoto que falta deja vacío el SourceLink. -->
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' != 'true'">
+    <PkgMicrosoft_Build_Tasks_Git></PkgMicrosoft_Build_Tasks_Git>
+    <PkgMicrosoft_SourceLink_Common></PkgMicrosoft_SourceLink_Common>
+  </PropertyGroup>
+
   <ItemGroup>
-    <!-- SSH.NET desde su código fuente (submódulo en externo/SSH.NET, rama native-ssh sobre la etiqueta 2026.0.0) para poder corregir sus fallos en origen -->
+    <!-- SSH.NET desde su código fuente (submódulo en externo/SSH.NET, rama native-ssh-sec sobre develop de sshnet/SSH.NET en b0d6c596) para poder corregir sus fallos en origen -->
     <ProjectReference Include="..\externo\SSH.NET\src\Renci.SshNet\Renci.SshNet.csproj" />
+    <!-- Compilación reproducible en local (-p:NativeSshCompilacionReproducible=true, ver Directory.Build.props): SSH.NET no
+         lee nuestro Directory.Build.props y solo activa ContinuousIntegrationBuild con la variable CI. Copyright: su .csproj
+         toma el año del reloj y acaba en el binario; sin fijarlo, el mismo commit recompilado al año siguiente saldría distinto -->
+    <ProjectReference Update="..\externo\SSH.NET\src\Renci.SshNet\Renci.SshNet.csproj" AdditionalProperties="ContinuousIntegrationBuild=true;Copyright=Copyright © Renci 2010-2026" Condition="'$(ContinuousIntegrationBuild)' == 'true'" />
   </ItemGroup>
+
+  <!-- Los temas de ssh_guide son los archivos de skill/native-ssh/temas/*.md, los mismos de la skill: una sola fuente. Se
+       compilan dentro del binario como constantes (msbuild/GenerarTemasGuia.cs genera el fuente en obj/), sin recursos
+       incrustados ni reflexión, compatible con AOT. La tarea se compila y se ejecuta como la de System.Linq de
+       Directory.Build.props: en cada build, en obj/nsguia/ y en un proceso aparte (TaskHostFactory). El fuente generado
+       solo se reescribe si cambia; no lleva rutas ni fechas. Un tema mal formado es un error del build (NSGUIA). -->
+  <ItemGroup>
+    <NativeSshTemaGuia Include="$(MSBuildThisFileDirectory)../skill/native-ssh/temas/*.md" />
+  </ItemGroup>
+
+  <UsingTask TaskName="NativeSshGenerarTemasGuia" TaskFactory="TaskHostFactory" AssemblyFile="$(MSBuildProjectDirectory)/obj/nsguia/NativeSsh.GenerarTemasGuia.dll" />
+
+  <Target Name="NativeSshCompilarTareaGuia">
+    <MakeDir Directories="$(MSBuildProjectDirectory)/obj/nsguia" />
+    <Csc Sources="$(MSBuildThisFileDirectory)../msbuild/GenerarTemasGuia.cs"
+         References="$(MSBuildToolsPath)/ref/mscorlib.dll;$(MSBuildToolsPath)/ref/netstandard.dll;$(MSBuildToolsPath)/ref/Microsoft.Build.Framework.dll;$(MSBuildToolsPath)/ref/Microsoft.Build.Utilities.Core.dll"
+         OutputAssembly="$(MSBuildProjectDirectory)/obj/nsguia/NativeSsh.GenerarTemasGuia.dll"
+         TargetType="Library" NoStandardLib="true" NoConfig="true" Deterministic="true" Optimize="true" LangVersion="latest"
+         TreatWarningsAsErrors="true" UseSharedCompilation="$(UseSharedCompilation)" />
+  </Target>
+
+  <Target Name="NativeSshLimpiarTareaGuia" AfterTargets="Clean">
+    <RemoveDir Directories="$(MSBuildProjectDirectory)/obj/nsguia" />
+  </Target>
+
+  <Target Name="NativeSshGenerarTemasGuia" BeforeTargets="BeforeCompile" DependsOnTargets="NativeSshCompilarTareaGuia">
+    <NativeSshGenerarTemasGuia Temas="@(NativeSshTemaGuia)" Salida="$(IntermediateOutputPath)TemasGuia.g.cs" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)TemasGuia.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)TemasGuia.g.cs" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <!-- Lo de cada sistema solo para su sistema (NativeSshSistema, en Directory.Build.props) -->

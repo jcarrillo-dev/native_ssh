@@ -90,7 +90,18 @@ def mcp(binario, version):
             proceso.wait()
 
 
+def sin_volcados():
+    """Sin volcados de memoria del binario (lo hereda de este proceso): un aborto, como el de una variante v3 o v4 en una CPU
+    sin sus instrucciones, deja su entrada en coredumpctl, pero no guarda su memoria. En Windows no hay RLIMIT_CORE."""
+    try:
+        import resource
+    except ImportError:
+        return
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
 def main():
+    sin_volcados()
     p = argparse.ArgumentParser()
     p.add_argument("binario")
     p.add_argument("--version", required=True)

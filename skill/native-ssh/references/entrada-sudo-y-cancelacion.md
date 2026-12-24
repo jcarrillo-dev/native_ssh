@@ -1,0 +1,23 @@
+# Entrada por terminal, sudo y cancelación
+
+## `ssh_input`
+
+- Envía entrada SOLO cuando el comando la está pidiendo: mira antes su salida con `ssh_output`. UNA línea por llamada.
+- Contraseñas, tokens y cualquier secreto: SIEMPRE `secreto=true` (tema `secretos`).
+- Lo que el comando no lee se descarta sin ejecutarse: si el `aviso` del siguiente `ssh_exec` dice que se descartaron líneas, esa entrada se perdió; si el comando la necesitaba, vuelve a lanzarlo y envíala cuando la pida. Ese aviso sale una sola vez, en la siguiente respuesta de `ssh_exec`, `ssh_input`, `ssh_output` o `ssh_cancel` de ese shell, o en el error de una herramienta de archivo o de `ssh_set_cwd` que no terminó (interrumpida, cancelada o sin completar); no en las que terminan bien: no lo esperes otra vez.
+- NUNCA intentes interrumpir con Ctrl+C, Ctrl+\ o Ctrl+Z por `ssh_input`: se rechazan. Con `enter=false`, el texto tampoco puede acabar en Ctrl+V. Para salir de un intérprete interactivo (`python`, `psql`), envía su orden de salida (`exit()`, `\q`) con `ssh_input` o termina el comando con `ssh_cancel`.
+- Mejor que un programa interactivo, su forma no interactiva: `psql -c '…'`, `apt-get -y`, `DEBIAN_FRONTEND=noninteractive`, `yes | …` solo si sabes qué confirma.
+
+## sudo
+
+- Antes de una tanda con sudo: `ssh_exec` con `sudo -v`; si pide contraseña, `ssh_input` con `secreto=true`. Así las órdenes siguientes no la vuelven a pedir durante el tiempo de gracia de sudo.
+- Antes de escribir con `sudo=true` (`ssh_write_file`, `ssh_replace_file_content`), haz SIEMPRE ese `sudo -v`: la escritura no te enseña la pregunta de la contraseña y, si sudo la pide, se queda esperando hasta su plazo y falla. (Se puede responder con `ssh_input` al `id` interno que muestra `ssh_status`, pero su respuesta no enseña la salida de esa petición.)
+- NUNCA pongas una contraseña dentro del comando (`echo pass | sudo -S …`): queda en el historial y en la salida.
+
+## Cancelar y recuperar
+
+- `ssh_cancel` con el `id`: si está encolado, no llega a ejecutarse; si está en ejecución, Ctrl+C y, si no responde, se cierra el shell (se pierden las variables; el directorio de trabajo y las salidas guardadas se conservan). Ctrl+C (también el de `timeoutSegundos`) lo recibe el programa en primer plano (y lo lanzado en segundo plano sin `setsid`, que puede pararse: comprueba que tu servidor sigue vivo): si termina normal (lo atrapa, como `sudo`, o le llega mientras el shell lo arranca o cuando ya había acabado), el shell sigue con el resto de la lista (`a; b`), y si pregunta algo, native_ssh no lo contesta: a los 5 s cierra el shell. Si el comando está preguntando algo cuando vas a cancelarlo, contéstale antes que no con `ssh_input` y mira con `ssh_output` que lo ha leído. Un guion que corre como otro usuario, lánzalo con `sudo -n -u usuario ./guion.sh`, NUNCA con `sudo su - usuario -c …`: ahí el Ctrl+C no le llega, y puede seguir después de cancelarlo y hacer lo que iba a preguntar. El `codigoSalida` 130 lo pone native_ssh, no es el de la lista. Mira en la salida qué corrió.
+- **Para pararlo todo (el comando, el resto de su línea y lo que espera en la cola), usa `ssh_reset_shell` con `vaciarCola=true`, no `ssh_cancel`**, que solo corta lo que está en ejecución. Por seguridad, lanza los comandos largos de uno en uno, en llamadas separadas: el shell es persistente y las variables siguen de una a otra.
+- NUNCA `exec bash`, `exec su`, `exec zsh` ni ningún otro `exec` en `ssh_exec`: sustituye al shell de la sesión, que deja de responder; ese comando no termina y todo lo que venga detrás para ese destino espera hasta su plazo. Si ya pasó, `ssh_cancel` con su `id` (o un `timeoutSegundos` corto) cierra ese shell y el siguiente comando abre uno nuevo.
+- Tras «Shell remoto recreado…» en un `aviso` (o después de tu propio `ssh_reset_shell`), vuelve a exportar las variables que necesites (y relanza lo que estuviera en segundo plano si hacía falta). El directorio de `ssh_set_cwd` ya se conserva.
+- Si el shell no llega a abrirse porque el login no termina (un `.bashrc` con un `read`, un `sleep` o un `exit`): las lecturas siguen funcionando salvo que `~/.bashrc`, que bash ejecuta también en los comandos sin terminal, los termine, les cierre o mezcle las salidas o escriba en su salida mientras corren o después de ellos (entonces dan un error que lo dice) o se quede esperando en ellos (entonces se agota su plazo); revisa el perfil con `ssh_read_file` y, para arreglarlo, `ssh_reset_shell` con `sinPerfil=true` y edita con `ssh_replace_file_content`. Después, `ssh_reset_shell` sin `sinPerfil` para volver al login normal.

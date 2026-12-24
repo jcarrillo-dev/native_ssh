@@ -4,9 +4,9 @@ Uso:
   python3 empaquetado/empaquetar.py --sistema linux|windows --version X.Y.Z --binarios DIR --salida DIR --herramientas N
 
 DIR de binarios lleva una subcarpeta por variante (normal, v3, v4) con NativeSsh o NativeSsh.exe. Cada paquete tiene una
-carpeta raíz con su nombre y dentro: el binario, skill-native-ssh/ (copia de skill/native-ssh del repositorio), README.md
-(de la plantilla empaquetado/README-<sistema>.md), LICENSE y THIRD-PARTY-NOTICES.md. Linux va en .tar.gz y Windows en .zip. Es determinista: fecha fija
-(SOURCE_DATE_EPOCH, o la del commit si no está) y entradas en orden.
+carpeta raíz con su nombre y dentro: el binario, skill-native-ssh/ (copia de skill/native-ssh del repositorio), README.md y
+README_EN.md (de las plantillas empaquetado/README-<sistema>.md y README-<sistema>_EN.md), LICENSE y THIRD-PARTY-NOTICES.md. Linux
+va en .tar.gz y Windows en .zip. Es determinista: fecha fija (SOURCE_DATE_EPOCH, o la del commit si no está) y entradas en orden.
 """
 import argparse
 import gzip
@@ -22,21 +22,24 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(RAIZ, "skill", "native-ssh")
 PLANTILLAS = os.path.join(RAIZ, "empaquetado")
 
+# El sufijo del paquete y, por idioma, los textos de @VARIANTE@ y @NIVEL@.
 VARIANTES = {
-    "normal": ("", "nivel por defecto", "nivel por defecto, x86-64 base"),
-    "v3": ("-v3", "x86-64-v3", "x86-64-v3"),
-    "v4": ("-v4", "x86-64-v4", "x86-64-v4"),
+    "normal": ("", {"": ("nivel por defecto", "nivel por defecto, x86-64 base"), "_EN": ("default level", "default level, baseline x86-64")}),
+    "v3": ("-v3", {"": ("x86-64-v3", "x86-64-v3"), "_EN": ("x86-64-v3", "x86-64-v3")}),
+    "v4": ("-v4", {"": ("x86-64-v4", "x86-64-v4"), "_EN": ("x86-64-v4", "x86-64-v4")}),
 }
 
 
-def plantilla(sistema, subs):
-    with open(os.path.join(PLANTILLAS, f"README-{sistema}.md"), encoding="utf-8") as f:
+def plantilla(sistema, idioma, subs):
+    nombre = f"README-{sistema}{idioma}.md"
+    with open(os.path.join(PLANTILLAS, nombre), encoding="utf-8") as f:
         texto = f.read()
+    texto = texto.replace(f"](README-{sistema}", "](README")  # el enlace al otro idioma, con los nombres del paquete
     for clave, valor in subs.items():
         texto = texto.replace("@" + clave + "@", valor)
     sobrantes = re.findall(r"@[A-Z]+@", texto)
     if sobrantes:
-        sys.exit(f"README-{sistema}.md: marcadores sin sustituir: {sorted(set(sobrantes))}")
+        sys.exit(f"{nombre}: marcadores sin sustituir: {sorted(set(sobrantes))}")
     return texto.encode("utf-8")
 
 
@@ -51,22 +54,23 @@ def ficheros_skill():
                 yield os.path.relpath(ruta, SKILL).replace(os.sep, "/"), f.read()
 
 
-def contenido(binario, nombre_bin, readme):
+def contenido(binario, nombre_bin, readmes):
     with open(binario, "rb") as f:
         yield nombre_bin, f.read(), 0o755
     for rel, datos in ficheros_skill():
         yield "skill-native-ssh/" + rel, datos, 0o644
-    yield "README.md", readme, 0o644
+    for nombre, readme in readmes.items():
+        yield nombre, readme, 0o644
     for nombre in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
         with open(os.path.join(RAIZ, nombre), "rb") as f:
             yield nombre, f.read(), 0o644
 
 
-def hacer_tar(ruta, carpeta, binario, readme, mtime):
+def hacer_tar(ruta, carpeta, binario, readmes, mtime):
     with open(ruta, "wb") as f, gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=mtime) as gz, \
             tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as t:
         hechos = set()
-        for rel, datos, modo in contenido(binario, "NativeSsh", readme):
+        for rel, datos, modo in contenido(binario, "NativeSsh", readmes):
             partes = (carpeta + "/" + rel).split("/")
             for i in range(1, len(partes)):
                 d = "/".join(partes[:i])
@@ -84,10 +88,10 @@ def hacer_tar(ruta, carpeta, binario, readme, mtime):
             t.addfile(info, io.BytesIO(datos))
 
 
-def hacer_zip(ruta, carpeta, binario, readme, mtime):
+def hacer_zip(ruta, carpeta, binario, readmes, mtime):
     fecha = time.gmtime(mtime)[:6]
     with zipfile.ZipFile(ruta, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for rel, datos, modo in contenido(binario, "NativeSsh.exe", readme):
+        for rel, datos, modo in contenido(binario, "NativeSsh.exe", readmes):
             info = zipfile.ZipInfo(carpeta + "/" + rel, date_time=fecha)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = (0o100000 | modo) << 16
@@ -120,20 +124,20 @@ def main():
     nombre_bin = "NativeSsh" if a.sistema == "linux" else "NativeSsh.exe"
 
     for variante in a.variantes.split(","):
-        sufijo, texto_variante, nivel = VARIANTES[variante]
+        sufijo, textos = VARIANTES[variante]
         carpeta = f"native_ssh-{a.version}-{rid}{sufijo}"
         paquete = carpeta + ext
         binario = os.path.join(a.binarios, variante, nombre_bin)
         if not os.path.isfile(binario):
             sys.exit(f"falta {binario}")
-        readme = plantilla(a.sistema, {
-            "VERSION": a.version, "VARIANTE": texto_variante, "NIVEL": nivel, "ZIP": paquete,
-            "CARPETA": carpeta, "HERRAMIENTAS": str(a.herramientas)})
+        readmes = {f"README{idioma}.md": plantilla(a.sistema, idioma, {
+            "VERSION": a.version, "VARIANTE": texto, "NIVEL": nivel, "ZIP": paquete,
+            "CARPETA": carpeta, "HERRAMIENTAS": str(a.herramientas)}) for idioma, (texto, nivel) in textos.items()}
         ruta = os.path.join(a.salida, paquete)
         if a.sistema == "linux":
-            hacer_tar(ruta, carpeta, binario, readme, mtime)
+            hacer_tar(ruta, carpeta, binario, readmes, mtime)
         else:
-            hacer_zip(ruta, carpeta, binario, readme, mtime)
+            hacer_zip(ruta, carpeta, binario, readmes, mtime)
         print(f"{paquete}  {os.path.getsize(ruta)} bytes")
 
 

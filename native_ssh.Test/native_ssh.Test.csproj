@@ -2,7 +2,12 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- Versión exacta y hash de cada paquete en packages.lock.json (ver docs/compilacion.md, «Compilar y publicar») -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RootNamespace>NativeSsh.Test</RootNamespace>
+    <!-- Las llamadas a libc del arnés (LibraryImport, como en el producto): el estado de los tubos del binario
+         (ClienteMcpBinario.TUBOS.Linux.cs). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
@@ -19,6 +24,15 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+
+  <!-- La traza interna también en las utilidades de las pruebas (los catch de la infraestructura llaman a
+       DepuracionInterna.Escribir), con la misma regla que el producto (native_ssh.csproj): por defecto en Debug, y
+       -p:NativeSshTrazaInterna=false la quita (la categoría Tiempos). -->
+  <PropertyGroup>
+    <NativeSshTrazaInterna Condition="'$(NativeSshTrazaInterna)' == '' and '$(Configuration)' == 'Debug'">true</NativeSshTrazaInterna>
+    <NativeSshTrazaInterna Condition="'$(NativeSshTrazaInterna)' == ''">false</NativeSshTrazaInterna>
+    <DefineConstants Condition="'$(NativeSshTrazaInterna)' == 'true'">$(DefineConstants);DEBUG_INTERNAL_LOG</DefineConstants>
+  </PropertyGroup>
 
   <!-- Fuera de Linux (NativeSshSistema distinto de linux) no se ejecutan las pruebas de la categoría SoloLinux: las que
        montan lo suyo con bash, /proc, /usr/bin, modos Unix de ficheros, cksum o un sshd local. En Linux se ejecutan todas.

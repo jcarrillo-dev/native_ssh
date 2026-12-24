@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SDK_VERSION: "10.0.201"
+  SDK_VERSION: "10.0.405"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
@@ -35,8 +35,8 @@ jobs:
       # debian:12-slim
       image: docker.io/library/debian@sha256:a4672c0cb26fbdde88e38fa2dfb6c681942306680e41e4378b28770b6e79ee91
     env:
-      # sha512 de dotnet-sdk-10.0.201-linux-x64.tar.gz, de releases.json del canal 10.0
-      SDK_SHA512: a33354e3291aa21ea5e1983733f001d45264c31ee3c0dc4a85509d4cb6d4896cfec57fd2143a7b54c93bc42b328e059b16802b4085257a367ef2652f1c8fa424
+      # sha512 de dotnet-sdk-10.0.405-linux-x64.tar.gz, de releases.json del canal 10.0
+      SDK_SHA512: 04194d97c08e371b9a91fa0617ad23dc6b228d3f7c776201c01af1433d569f95f3f30c88c6617c3bbc70f54eb8b4c4333a8b02bdb3ec80fb684dce54e2a37da5
     steps:
       - name: Paquetes del sistema
         run: |
@@ -101,8 +101,8 @@ jobs:
     permissions:
       contents: read
     env:
-      # sha512 de dotnet-sdk-10.0.201-win-x64.zip, de releases.json del canal 10.0
-      SDK_SHA512: 15f511296c0ea28a61bafcc2efbc66cd4d22d15a2db44597b9b2254a9eafb57047bbe2feca8106a17ba7ae8af19a3a6847a375b6740e0bf6ab0874ade8af0bca
+      # sha512 de dotnet-sdk-10.0.405-win-x64.zip, de releases.json del canal 10.0
+      SDK_SHA512: 0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282
     defaults:
       run:
         shell: pwsh
@@ -139,12 +139,15 @@ jobs:
       - name: Compilar (normal, v3 y v4)
         run: |
           $ErrorActionPreference = 'Stop'
+          # Restauración con los packages.lock.json (sin -r: el bloqueo tiene los RID de las Releases)
+          dotnet restore native_ssh/native_ssh.csproj --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw "dotnet restore --locked-mode falló" }
           foreach ($v in 'normal', 'v3', 'v4') {
             $ilc = @{ normal = ''; v3 = 'x86-64-v3'; v4 = 'x86-64-v4' }[$v]
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue native_ssh/obj/Release/net10.0/win-x64, native_ssh/bin/Release/net10.0/win-x64
             $extra = @()
             if ($ilc) { $extra = @("-p:IlcInstructionSet=$ilc") }
-            dotnet publish native_ssh/native_ssh.csproj -c Release -r win-x64 @extra -o "bin/$v"
+            dotnet publish native_ssh/native_ssh.csproj -c Release -r win-x64 --no-restore @extra -o "bin/$v"
             if ($LASTEXITCODE -ne 0) { throw "dotnet publish $v falló" }
             Get-ChildItem "bin/$v" -Exclude NativeSsh.exe | Remove-Item -Recurse -Force
             if (-not (Test-Path "bin/$v/NativeSsh.exe")) { throw "no se generó bin/$v/NativeSsh.exe" }

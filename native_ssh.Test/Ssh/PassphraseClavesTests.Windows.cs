@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Linq;
 using FluentAssertions;
 using JCarrillo.AOT.Core.Colecciones.Pooled.Ref;
-using NativeSsh.Comun;
+using NativeSsh.Configuracion;
 using NativeSsh.Ssh;
-using NativeSsh.Test.Utilidades;
+using NativeSsh.Test.Utilidades.Falsos;
 using Renci.SshNet;
 
 namespace NativeSsh.Test.Ssh
@@ -114,7 +114,8 @@ namespace NativeSsh.Test.Ssh
 
             // Assert
             _ = claves.Should().BeEmpty();
-            _ = motivos.Should().ContainSingle().Which.Should().Contain(ruta).And.Contain("cifrada con passphrase").And.Contain("no hay ninguna configurada");
+            _ = motivos.Should().ContainSingle().Which.Should().Contain(ruta).And.Contain("cifrada con passphrase").And.Contain("no hay ninguna configurada")
+                .And.Contain("NATIVE_SSH_PASSPHRASE_FICHERO (solo en Linux)").And.Contain("o NATIVE_SSH_PASSPHRASE.");
         }
 
         [Theory]
